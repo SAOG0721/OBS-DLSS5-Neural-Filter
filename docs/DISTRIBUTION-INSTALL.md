@@ -1,4 +1,4 @@
-DLSS5 Neural Filter 0.4.0 — 安装与卸载说明
+DLSS5 Neural Filter 0.3.0 — 安装与卸载说明
 ================================================
 
 开始前请先完全关闭 OBS Studio（obs64.exe）。

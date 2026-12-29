@@ -1,4 +1,4 @@
-# DLSS5 Neural Filter v0.4.0
+# DLSS5 Neural Filter v0.3.0
 
 ## 中文
 

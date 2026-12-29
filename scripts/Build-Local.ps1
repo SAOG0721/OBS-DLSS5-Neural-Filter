@@ -9,7 +9,7 @@ param(
     [string]$LaminarSdkRoot='',
     [string]$RuntimeDll='',
     [string]$AmdRuntimeDir='',
-    [string]$PackageVersion='0.4.0',
+    [string]$PackageVersion='0.3.0',
     [switch]$Package
 )
 $ErrorActionPreference='Stop'

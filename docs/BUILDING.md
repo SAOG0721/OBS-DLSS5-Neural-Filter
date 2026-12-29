@@ -55,8 +55,8 @@ For NVENC recording, run a copy of the harness located in the isolated OBS runti
 ## Package
 
 ```powershell
-python .\scripts\Prepare-Distribution.py --version 0.4.0 --runtime 'D:\deps\community\nvngx_dlssnr.dll' --rtx50-runtime 'D:\deps\rtx50\nvngx_dlssnr.dll' --amd-runtime-dir 'D:\deps\dlssnr-amd'
-python .\scripts\Package-Verified.py --candidate dist/0.4.0 --output-stem DLSS5-Neural-Filter-0.4.0
+python .\scripts\Prepare-Distribution.py --version 0.3.0 --runtime 'D:\deps\community\nvngx_dlssnr.dll' --rtx50-runtime 'D:\deps\rtx50\nvngx_dlssnr.dll' --amd-runtime-dir 'D:\deps\dlssnr-amd'
+python .\scripts\Package-Verified.py --candidate dist/0.3.0 --output-stem DLSS5-Neural-Filter-0.3.0
 ```
 
 The first command creates a fresh internal staging directory with the plugin, runtime, resources, licenses (including `MPL-2.0.txt` for Project Laminar), a short installation guide, the one-click installer scripts (`Install.cmd`, `Uninstall.cmd`, `installer/Manage-Install.ps1`), and a validation manifest. It will not merge into an existing versioned directory.

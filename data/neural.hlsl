@@ -35,7 +35,7 @@ cbuffer Parameters : register(b0) {
     float chromaProtection;
     uint residualReuse;
     uint residualAge;
-    // v0.4.0 Native HDR Scheme B parameters (offset 144..175, total 176 bytes).
+    // v0.3.0 Native HDR Scheme B parameters (offset 144..175, total 176 bytes).
     // hdr bit 0: HDR enabled; bit 1: reduced-res proxy-space delta (deltaProxy).
     uint hdr;
     float hdrWhiteScale;

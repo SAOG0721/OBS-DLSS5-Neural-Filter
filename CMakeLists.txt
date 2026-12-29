@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Dlss5NeuralFilter VERSION 0.4.0 LANGUAGES CXX)
+project(Dlss5NeuralFilter VERSION 0.3.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "DLSS5 Neural Filter needs Windows x64")
 endif()

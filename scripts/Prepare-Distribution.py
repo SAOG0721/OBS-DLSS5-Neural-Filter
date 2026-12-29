@@ -15,7 +15,7 @@ def digest(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='0.4.0')
+    parser.add_argument('--version', default='0.3.0')
     parser.add_argument('--runtime', type=Path)
     parser.add_argument('--rtx50-runtime', type=Path,
                         help='Optional NVIDIA original runtime included in the same main package')
@@ -105,7 +105,7 @@ def main():
         'Plugin': 'DLSS5 Neural Filter', 'Version': args.version,
         'PluginVersion': re.search(r'project\(Dlss5NeuralFilter VERSION ([0-9.]+)',
                                   (project / 'CMakeLists.txt').read_text(encoding='utf-8')).group(1),
-        'Revision': 'laminar-hdr-amd-and-perf-040',
+        'Revision': 'laminar-hdr-amd-and-perf-030',
         'License': 'GPL-3.0-only',
         'SourceRepository': 'https://github.com/SAOG0721/OBS-DLSS5-Neural-Filter',
         'OBSVersionHardGate': False, 'HostVersionListIsAllowlist': False,

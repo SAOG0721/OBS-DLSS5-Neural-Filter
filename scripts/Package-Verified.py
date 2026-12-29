@@ -47,8 +47,8 @@ def assert_zip(path, forbidden):
 def main():
     project = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidate', type=Path, default=Path('dist/0.4.0'))
-    parser.add_argument('--output-stem', default='DLSS5-Neural-Filter-0.4.0')
+    parser.add_argument('--candidate', type=Path, default=Path('dist/0.3.0'))
+    parser.add_argument('--output-stem', default='DLSS5-Neural-Filter-0.3.0')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', args.output_stem):
         parser.error('Output stem must be a single file name')

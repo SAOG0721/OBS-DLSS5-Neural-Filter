@@ -57,7 +57,7 @@ struct alignas(16) Parameters {
     unsigned debug = 0, af = 0; float weight = 0, appearWeight = 0;
     unsigned history = 0, motion = 0; float testDelta = 0; unsigned recoveryFlags = 0;
     float midtone = 1, chromaProtection = 0; unsigned residualReuse = 0, residualAge = 0;
-    // v0.4.0 Native HDR Scheme B parameters (offset 144..175, total 176 bytes).
+    // v0.3.0 Native HDR Scheme B parameters (offset 144..175, total 176 bytes).
     unsigned hdr = 0;
     float hdrWhiteScale = 1.f;
     float invHdrWhiteScale = 1.f;
