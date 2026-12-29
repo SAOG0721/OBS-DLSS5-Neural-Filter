@@ -116,13 +116,14 @@ int main(int argc,char** argv) {
                 settings.pass[0]={style,.7f,1.25f,.8f,.5f,true,true};
                 verify(settings); std::cout << "seven pass controls style=" << style << " passed\n";
             }
-            for (int method : {0,1,2}) for (int af=0;af<5;++af) {
+            for (int method : {0,1,2,3,4}) for (int af=0;af<5;++af) {
                 settings.flow=method; settings.af=af;
                 verify(settings); verify(settings); verify(settings);
                 const auto before=backend.diagnostics(); verify(settings,false);
                 const auto after=backend.diagnostics();
                 check(after.evaluations==before.evaluations && after.temporalCommits==before.temporalCommits,"Combined flow/AF duplicate advanced history");
-                if (method) check(after.flow.starts_with(method==1 ? "AMDOF" : "NVOF"),"Combined flow fell back unexpectedly");
+                const char* prefix=method==1 ? "AMDOF" : method==2 ? "NVOF" : method==3 ? "Laminar DIS++" : "Laminar CPM-LK";
+                if (method) check(after.flow.starts_with(prefix),"Combined flow fell back unexpectedly");
                 std::cout << "NR+flow=" << method << "+AF=" << af << " passed\n";
             }
             settings.passes=3; verify(settings);
@@ -232,6 +233,75 @@ int main(int argc,char** argv) {
         check(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"Reducing pass count failed");
         check(backend.diagnostics().evaluations==initial+2,"Reducing pass count repeated Evaluate");
         read(device.Get(),context.Get(),output.Get());
+
+        // Native HDR Scheme B end-to-end backend contracts (scRGB > 1.0 preserved, mix=0 exact, alpha exact, reduced-res + Laminar).
+        if (!real) {
+            std::vector<unsigned short> hdrPixels(static_cast<size_t>(extent.width)*extent.height*4);
+            const float hdrAlphas[]{0.f,.25f,.5f,1.f};
+            for (unsigned y=0;y<extent.height;++y) for (unsigned x=0;x<extent.width;++x) {
+                const float a=hdrAlphas[x%4];
+                const size_t idx=(static_cast<size_t>(y)*extent.width+x)*4;
+                const float r=(2.5f+static_cast<float>(x%16)*.25f)*a; // 2.5..6.25 scRGB (> 1.0)
+                const float g=(3.0f+static_cast<float>(y%16)*.2f)*a;
+                const float b=(1.8f+static_cast<float>((x+y)%16)*.15f)*a;
+                hdrPixels[idx]=XMConvertFloatToHalf(r); hdrPixels[idx+1]=XMConvertFloatToHalf(g);
+                hdrPixels[idx+2]=XMConvertFloatToHalf(b); hdrPixels[idx+3]=XMConvertFloatToHalf(a);
+            }
+            D3D11_SUBRESOURCE_DATA hdrUpload{hdrPixels.data(),extent.width*8,0};
+            ComPtr<ID3D11Texture2D> hdrIn,hdrOut;
+            hr(device->CreateTexture2D(&desc,&hdrUpload,&hdrIn),"Create HDR test input");
+            hr(device->CreateTexture2D(&desc,nullptr,&hdrOut),"Create HDR test output");
+
+            Settings hdrSet; hdrSet.hdr=true; hdrSet.colorTransfer=ColorTransfer::LinearHdr;
+            hdrSet.sdrWhiteNits=203.f; hdrSet.hdrPeakNits=1000.f;
+            GpuBackend hdrId(BackendTestMode::Identity,offlineWaitBudgetMs);
+            FrameKey hk{1,0,1,extent}; std::uint64_t hnow=2000000000;
+            check(hdrId.process(device.Get(),hdrIn.Get(),hdrOut.Get(),hdrSet,hk,hnow,true),hdrId.diagnostics().error.c_str());
+            check(read(device.Get(),context.Get(),hdrOut.Get())==hdrPixels,"HDR Scheme B Identity altered scRGB > 1.0 or alpha");
+            check(hdrId.diagnostics().hdr,"HDR diagnostics flag not set");
+
+            GpuBackend hdrDelta(BackendTestMode::ControlledDelta,offlineWaitBudgetMs);
+            hdrSet.mix=0;
+            check(hdrDelta.process(device.Get(),hdrIn.Get(),hdrOut.Get(),hdrSet,hk,hnow,true),hdrDelta.diagnostics().error.c_str());
+            check(read(device.Get(),context.Get(),hdrOut.Get())==hdrPixels,"HDR Scheme B mix=0 did not pass through bit-exact scRGB/alpha");
+
+            hdrSet.mix=1; ++hk.cycle; hnow+=16666667;
+            check(hdrDelta.process(device.Get(),hdrIn.Get(),hdrOut.Get(),hdrSet,hk,hnow,false),hdrDelta.diagnostics().error.c_str());
+            auto hdrEnhanced=read(device.Get(),context.Get(),hdrOut.Get());
+            bool sawEnhancedAboveOne=false;
+            for (size_t i=0;i<hdrPixels.size();i+=4) {
+                check(hdrEnhanced[i+3]==hdrPixels[i+3],"HDR Scheme B 100% changed alpha");
+                const float outR=XMConvertHalfToFloat(hdrEnhanced[i]);
+                const float inR=XMConvertHalfToFloat(hdrPixels[i]);
+                check(std::isfinite(outR),"HDR Scheme B produced NaN/Inf");
+                if (hdrPixels[i+3]==XMConvertFloatToHalf(1.f) && inR>2.f) {
+                    check(outR>inR+.02f,"HDR Scheme B clamped or failed to enhance > 1.0 scRGB");
+                    sawEnhancedAboveOne=true;
+                }
+            }
+            check(sawEnhancedAboveOne,"HDR Scheme B 100% test did not verify > 1.0 highlight");
+
+            // Reduced-res HDR Scheme B (50%) + Laminar DIS++ LinearHdr + DenseFloat + clamped Catmull-Rom
+            hdrSet.scaling=true; hdrSet.percent=50; hdrSet.flow=3; hdrSet.af=2;
+            GpuBackend hdrScaled(BackendTestMode::ControlledDelta,offlineWaitBudgetMs);
+            for (int f=0;f<3;++f) {
+                ++hk.cycle; hnow+=16666667;
+                check(hdrScaled.process(device.Get(),hdrIn.Get(),hdrOut.Get(),hdrSet,hk,hnow,f==0),hdrScaled.diagnostics().error.c_str());
+            }
+            auto hdrScaledPx=read(device.Get(),context.Get(),hdrOut.Get());
+            bool sawScaledAboveOne=false;
+            for (size_t i=0;i<hdrPixels.size();i+=4) {
+                check(hdrScaledPx[i+3]==hdrPixels[i+3],"Reduced-res HDR Scheme B changed alpha");
+                const float outR=XMConvertHalfToFloat(hdrScaledPx[i]);
+                const float inR=XMConvertHalfToFloat(hdrPixels[i]);
+                check(std::isfinite(outR),"Reduced-res HDR Scheme B produced NaN/Inf");
+                if (hdrPixels[i+3]==XMConvertFloatToHalf(1.f) && inR>2.f && outR>inR+.02f) sawScaledAboveOne=true;
+            }
+            check(sawScaledAboveOne,"Reduced-res HDR Scheme B failed to reconstruct > 1.0 highlight");
+            check(hdrScaled.diagnostics().flow.starts_with("Laminar DIS++") && hdrScaled.diagnostics().flowValid,
+                "Reduced-res HDR Scheme B with Laminar DIS++ did not report valid flow");
+            std::cout << "HDR Scheme B (100%, mix=0, 50% Catmull-Rom + Laminar LinearHdr, >1.0 & alpha) passed\n";
+        }
         std::cout << backend.diagnostics().report() << "\nGpuContracts: identity/alpha/cache/outlet/suffix checks passed\n";
         if (real) {
             bool changed=false;

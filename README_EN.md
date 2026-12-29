@@ -14,25 +14,25 @@ Bring **DLSSNR** neural image enhancement to OBS Studio as a per-source effect f
 
 </div>
 
-> A spin-off plugin by the author of [Magpie Experimental (大力喜鹊)](https://github.com/SAOG0721/Magpie), bringing its DLSSNR image-enhancement, adaptive inference scaling, optical-flow alternating updates, and anti-flicker controls into OBS Studio.
+> A spin-off plugin by the author of [Magpie Experimental (大力喜鹊)](https://github.com/SAOG0721/Magpie), synced with **Magpie Experimental v0.7.0–v0.7.2** and **Project Laminar v0.5.0**, bringing DLSSNR neural enhancement, Native HDR Scheme B, cross-vendor optical flow, adaptive resolution, and anti-flicker controls into OBS Studio.
 
 ---
 
 ## Highlights
 
 - **1–3 Pass Neural Enhancement**: Supports `Auto`, `HT` (default), and `CC Small FP8` model presets with independent per-pass style, intensity, local tone/structure, skin, and UI correction while preserving source alpha transparency.
-- **Color & Detail Protection**: Output mix, overall strength, chroma, lightness, midtone, darkening/brightening balance, hue/chroma/dark/highlight protection, excess-correction suppression, and low/high-frequency detail controls.
-- **High-FPS Performance Controls**: **25%–100% Manual or Adaptive inference scaling** (with trial verification and fixed-bottleneck guard), **2 / 3 / 4-frame alternating updates**, and **AMDOF / NVOF local history recovery** with four anti-flicker modes.
-- **Flat 5-Section UI**: Single-pass editor, **Original / Split / Difference** comparison views, and **English / 简体中文 / 繁體中文** localization without interrupting GPU processing when switching sections.
-- **Ready to Run**: Bundles the `310.9.16` community compatibility runtime and an NVIDIA original RTX 50 option, with both a **one-click installer/uninstaller** and **manual folder copy** in the same release archive.
+- **Project Laminar v0.5.0 Optical Flow**: Statically embeds **Laminar DIS++** and **Laminar CPM-LK** (pure D3D11 SM 5.0 compute shaders with `Performance / Balanced / Quality` tiers, zero extra runtime DLLs) alongside **AMDOF** and **NVOF** for high-accuracy motion reprojection and alternating updates.
+- **Native HDR (Scheme B)**: Full HDR source and HDR canvas support (`scRGB FP16` / `Rec.709 Extended`) using SDR-white-normalized log-sRGB proxy encoding, linear-space Oklab residual protection, anti-ringing min/max-clamped Catmull-Rom upsampling, and HDR Adaptive Resolution.
+- **High-FPS Performance & Pipeline Upgrades**: Build-time precompiled shaders eliminate startup compile stalls, alongside Magpie 0.7.x LDS tiling/fast paths, 3 P0 pipeline fixes, **25%–100% Manual or Adaptive scaling**, **2 / 3 / 4-frame alternating updates**, and four anti-flicker modes.
+- **Flat 5-Section UI & Ready to Run**: **Original / Split / Difference** comparison views, **English / 简体中文 / 繁體中文** localization, bundled `310.9.16` compatibility runtime, optional RTX 50 original and **AMD RDNA3/4 preview runtime (`dlssnr-amd`)**, plus both **one-click installer/uninstaller** and **manual folder copy**.
 
 ---
 
 ## Requirements
 
 - **OS & Host**: Windows 10 / 11 x64 with OBS Studio running the **Direct3D 11** renderer (Standard, Steam, and Portable builds supported).
-- **GPU & Driver**: An NVIDIA RTX GPU and driver compatible with DLSSNR.
-- **Signal Limits**: Processes **SDR** frames (HDR sources and HDR canvases pass through untouched); maximum source `3840 × 2160`, inference bounds `256 × 144` to `3840 × 2160`.
+- **GPU & Driver**: An NVIDIA RTX GPU and driver compatible with DLSSNR, or a supported AMD RDNA3 / 3.5 / RDNA4 GPU with the optional `dlssnr-amd` preview runtime (zero load on NVIDIA).
+- **Signal Limits**: Processes both **SDR** and **Native HDR (Scheme B: scRGB / Rec.709 Extended)** frames (falls back to original passthrough only if HDR surface capability is unavailable); maximum source `3840 × 2160`, inference bounds `256 × 144` to `3840 × 2160`.
 - **Compatibility**: Loaded dynamically by required OBS exports and graphics capabilities with **no hard OBS version gate**; verified on `OBS 32.2.2 / 30.2.3`, `RTX 5070 Ti`, driver `32.0.16.2140`.
 
 ---
@@ -62,13 +62,14 @@ Download the latest **`DLSS5-Neural-Filter-x.x.x-Windows-x64.zip`** from [Releas
 OBS Installation Root/
 ├── bin/64bit/obs64.exe            # OBS executable (unchanged)
 ├── obs-plugins/64bit/
-│   ├── obs-dlss5.dll              # Main OBS filter plugin
+│   ├── obs-dlss5.dll              # Main OBS filter plugin (statically embeds Laminar v0.5.0)
 │   └── runtime/
 │       ├── nvngx_dlssnr.dll       # Default 310.9.16 compatibility runtime
-│       └── rtx50/nvngx_dlssnr.dll # Optional NVIDIA original RTX 50 runtime
+│       ├── rtx50/nvngx_dlssnr.dll # Optional NVIDIA original RTX 50 runtime
+│       └── dlssnr-amd/            # Optional AMD RDNA3/4 preview runtime (zero load on NVIDIA)
 └── data/obs-plugins/obs-dlss5/
     ├── locale/                    # en-US / zh-CN / zh-TW
-    ├── licenses/                  # Third-party licenses
+    ├── licenses/                  # Third-party licenses (including MPL-2.0.txt)
     ├── neural.hlsl
     ├── output.effect
     ├── LICENSE
@@ -104,15 +105,15 @@ obs-plugins\64bit\runtime\rtx50\nvngx_dlssnr.dll
 2. Start with the **Quick** section defaults (`HT`, 1 NR pass, Every Frame, `100%` inference), set **Output view** to **Split**, and dial in **Output mix**, **Overall strength**, and pass controls.
 3. To reduce GPU load on 4K or high-FPS captures, open **Performance & anti-flicker**:
    - Enable **Inference scaling** and choose **Adaptive** so inference resolution adjusts automatically to OBS frame-rate headroom; or
-   - Set **Update cadence** to **Every 2 / 3 frames** with **NVOF** optical flow and **Motion reprojection** to amortize full NR inference while controlling flicker.
+   - Set **Update cadence** to **Every 2 / 3 frames** with **Laminar DIS++ / CPM-LK** (recommended) or **NVOF** optical flow and **Motion reprojection** to amortize full NR inference while controlling flicker.
 
 | Section | Main Controls |
 | --- | --- |
 | **Quick** | Output view (Normal / Original / Split / Difference), Output mix, Overall strength, Model preset, Pass 1 basics |
 | **NR passes** | NR passes (1–3) + single-pass editor (Style, Intensity, Local tone/structure, Skin structure, UI correction) |
 | **Color & protection** | Chroma, Lightness, Midtone, Darkening/Brightening, Hue/Dark/Highlight/Chroma protection, Low/High frequency |
-| **Performance & anti-flicker** | Manual/Adaptive scaling & response timing, Alternating frame cadence & reuse mode, AMDOF/NVOF flow & anti-flicker |
-| **Runtime & diagnostics** | Custom runtime DLL path, GPU & timing stats, Correction diagnostics, Refresh stats, Copy diagnostics, Retry init |
+| **Performance & anti-flicker** | Manual/Adaptive scaling & response timing, Alternating frame cadence & reuse mode, Laminar DIS++/CPM-LK/AMDOF/NVOF flow & anti-flicker |
+| **Runtime & diagnostics** | Custom runtime DLL path, HDR/AMD runtime & GPU stats, Correction diagnostics, Refresh stats, Copy diagnostics, Retry init |
 
 <details>
 <summary>Expand: Advanced behavior notes (cadence & async resource swaps)</summary>

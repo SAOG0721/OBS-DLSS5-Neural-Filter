@@ -6,7 +6,7 @@ param(
     [string]$BackupRoot=(Join-Path $env:LOCALAPPDATA 'Dlss5NeuralFilter\Backups'),
     [switch]$Apply
 )
-if (!$PackageRoot) { $PackageRoot=Join-Path $PSScriptRoot '..\dist\0.2.2' }
+if (!$PackageRoot) { $PackageRoot=Join-Path $PSScriptRoot '..\dist\0.4.0' }
 . (Join-Path $PSScriptRoot 'Delivery.ps1')
 $target=Resolve-NeuralPath $ObsRoot
 $package=Resolve-NeuralPath $PackageRoot

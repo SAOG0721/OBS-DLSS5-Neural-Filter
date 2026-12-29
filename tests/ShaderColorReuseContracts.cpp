@@ -31,8 +31,12 @@ struct alignas(16) Parameters {
     unsigned debug=0,af=0; float weight=0,appearWeight=0;
     unsigned history=0,motion=0; float testDelta=0; unsigned recoveryFlags=0;
     float midtone=1,chromaProtection=0; unsigned residualReuse=0,residualAge=0;
+    unsigned hdr=0;
+    float hdrWhiteScale=1.f,invHdrWhiteScale=1.f,hdrPeakScale=1.f;
+    float hdrHiEnd=1.35f,hdrShoulder=1.f,hdrLogPeakDenom=0.f,hdrInvLogPeakDenom=0.f;
 };
-static_assert(sizeof(Parameters)==144);
+static_assert(sizeof(Parameters)==176);
+
 void require(bool value,const std::string& message) { if (!value) throw std::runtime_error(message); }
 void hr(HRESULT value,const char* message) { require(SUCCEEDED(value),message); }
 float distance(Pixel a,Pixel b) {
@@ -62,38 +66,42 @@ class Gpu {
 public:
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11Buffer> constants, lanczosBuffer;
+    ComPtr<ID3D11ShaderResourceView> lanczosSrv;
     ComPtr<ID3D11SamplerState> sampler;
-    std::array<ComPtr<ID3D11ComputeShader>,5> shaders;
-    enum Entry { Proxy,Delta,Temporal,Compose,Reuse };
+    enum Entry { Proxy,ProxyVertical,ProxyHorizontal,Delta,Temporal,Compose,Reuse,DenseFloat,ClearChanged,CompareInput,EntryCount };
+    std::array<ComPtr<ID3D11ComputeShader>,EntryCount> shaders;
     Gpu() {
         ComPtr<IDXGIFactory1> factory;
         hr(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"Create shader-test factory");
         ComPtr<IDXGIAdapter1> adapter;
         for (unsigned i=0;factory->EnumAdapters1(i,&adapter)!=DXGI_ERROR_NOT_FOUND;++i) {
             DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
-            if (!(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) && d.VendorId==0x10de) break;
+            if (!(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) && (d.VendorId==0x10de || d.VendorId==0x1002 || d.VendorId==0x8086)) break;
             adapter.Reset();
         }
-        require(adapter!=nullptr,"Native NVIDIA GPU is required for shader contracts");
+        require(adapter!=nullptr,"Hardware GPU is required for shader contracts");
         hr(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context),"Create shader-test device");
-        const char* entries[]{"Proxy","Delta","Temporal","Compose","Reuse"};
+        const char* entries[]{"Proxy","ProxyVertical","ProxyHorizontal","Delta","Temporal","Compose","Reuse","DenseFloat","ClearChanged","CompareInput"};
+        const D3D_SHADER_MACRO verify[]={{"VERIFY_INPUT","1"},{nullptr,nullptr}};
         for (unsigned i=0;i<shaders.size();++i) {
             ComPtr<ID3DBlob> code,error;
-            const auto compiled=D3DCompile(neural::shaderSource,sizeof(neural::shaderSource)-1,"neural.hlsl",nullptr,
-                nullptr,entries[i],"cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
+            const auto compiled=D3DCompile(neural::shaderSource,sizeof(neural::shaderSource)-1,"neural.hlsl",
+                i>=ClearChanged ? verify : nullptr,nullptr,entries[i],"cs_5_0",
+                D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
             require(SUCCEEDED(compiled),std::string("Compile ")+entries[i]+": "+
                 (error ? std::string(static_cast<const char*>(error->GetBufferPointer()),error->GetBufferSize()) : ""));
             hr(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders[i]),"Create contract shader");
-            if (i==Reuse) {
+            if (i==Compose) {
                 ComPtr<ID3D11ShaderReflection> reflection;
                 hr(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&reflection)),"Reflect shader ABI");
                 auto* buffer=reflection->GetConstantBufferByName("Parameters");
                 D3D11_SHADER_BUFFER_DESC desc{}; hr(buffer->GetDesc(&desc),"Read shader constants ABI");
                 require(desc.Size==sizeof(Parameters),"Shader constants size differs from the C++ ABI");
-                for (const auto& field : std::array<std::pair<const char*,unsigned>,4>{{
-                    {"midtone",128},{"chromaProtection",132},{"residualReuse",136},{"residualAge",140}}}) {
+                for (const auto& field : std::array<std::pair<const char*,unsigned>,8>{{
+                    {"midtone",128},{"chromaProtection",132},{"residualReuse",136},{"residualAge",140},
+                    {"hdr",144},{"hdrWhiteScale",148},{"hdrPeakScale",156},{"hdrInvLogPeakDenom",172}}}) {
                     D3D11_SHADER_VARIABLE_DESC variable{};
                     hr(buffer->GetVariableByName(field.first)->GetDesc(&variable),"Read shader field ABI");
                     require(variable.StartOffset==field.second,std::string("Shader offset mismatch: ")+field.first);
@@ -102,6 +110,18 @@ public:
         }
         D3D11_BUFFER_DESC b{}; b.ByteWidth=sizeof(Parameters); b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         hr(device->CreateBuffer(&b,nullptr,&constants),"Create shader constants");
+        std::array<float,257> lut{};
+        auto sinc=[](double x) { return std::abs(x)<1e-8 ? 1.0 : std::sin(x*3.14159265358979323846)/(x*3.14159265358979323846); };
+        for (unsigned i=0;i<lut.size();++i) {
+            const double x=2.0*i/256.0;
+            lut[i]=x>=2.0 ? 0.f : static_cast<float>(sinc(x)*sinc(x*0.5));
+        }
+        D3D11_BUFFER_DESC lb{}; lb.ByteWidth=sizeof(lut); lb.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA ldata{lut.data(),0,0};
+        hr(device->CreateBuffer(&lb,&ldata,&lanczosBuffer),"Create Lanczos2 LUT");
+        D3D11_SHADER_RESOURCE_VIEW_DESC lsrv{}; lsrv.Format=DXGI_FORMAT_R32_FLOAT;
+        lsrv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER; lsrv.Buffer.NumElements=static_cast<UINT>(lut.size());
+        hr(device->CreateShaderResourceView(lanczosBuffer.Get(),&lsrv,&lanczosSrv),"Create Lanczos2 LUT SRV");
         D3D11_SAMPLER_DESC s{}; s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP; s.MaxLOD=D3D11_FLOAT32_MAX;
         hr(device->CreateSamplerState(&s,&sampler),"Create shader sampler");
@@ -133,6 +153,12 @@ public:
                 for (unsigned c=0;c<4;++c) bytes[i*4+c]=static_cast<unsigned char>(std::round(std::clamp(values[c],0.f,1.f)*255));
             }
             context->UpdateSubresource(texture.resource.Get(),0,nullptr,bytes.data(),texture.width*4,0);
+        } else if (texture.format==DXGI_FORMAT_R16G16_FLOAT) {
+            std::vector<HALF> half(pixels.size()*2);
+            for (size_t i=0;i<pixels.size();++i) {
+                half[i*2]=XMConvertFloatToHalf(pixels[i].r); half[i*2+1]=XMConvertFloatToHalf(pixels[i].g);
+            }
+            context->UpdateSubresource(texture.resource.Get(),0,nullptr,half.data(),texture.width*4,0);
         } else {
             require(texture.format==DXGI_FORMAT_R32G32B32A32_FLOAT,"Unsupported contract texture format");
             context->UpdateSubresource(texture.resource.Get(),0,nullptr,pixels.data(),texture.width*sizeof(Pixel),0);
@@ -160,17 +186,22 @@ public:
                     p={XMConvertHalfToFloat(v[0]),XMConvertHalfToFloat(v[1]),XMConvertHalfToFloat(v[2]),XMConvertHalfToFloat(v[3])};
                 } else if (d.Format==DXGI_FORMAT_R8G8B8A8_UNORM) {
                     const auto* v=row+x*4; p={v[0]/255.f,v[1]/255.f,v[2]/255.f,v[3]/255.f};
+                } else if (d.Format==DXGI_FORMAT_R32G32_FLOAT) {
+                    const auto* v=reinterpret_cast<const float*>(row)+x*2; p={v[0],v[1],0,0};
+                } else if (d.Format==DXGI_FORMAT_R32_UINT) {
+                    const auto* v=reinterpret_cast<const unsigned*>(row)+x; p={static_cast<float>(*v),0,0,0};
                 } else p=reinterpret_cast<const Pixel*>(row)[x];
             }
         }
         context->Unmap(staging.Get(),0); return pixels;
     }
-    void run(Entry entry,Parameters params,UInt2 extent,const std::array<Texture*,6>& inputs,
-             const std::array<Texture*,2>& outputs) {
-        std::array<ID3D11ShaderResourceView*,6> srvs{};
-        std::array<ID3D11UnorderedAccessView*,2> uavs{};
-        for (unsigned i=0;i<srvs.size();++i) if (inputs[i]) srvs[i]=inputs[i]->srv.Get();
-        for (unsigned i=0;i<uavs.size();++i) if (outputs[i]) uavs[i]=outputs[i]->uav.Get();
+    void run(Entry entry,Parameters params,UInt2 extent,const std::array<Texture*,8>& inputs,
+             const std::array<Texture*,4>& outputs,bool bindLut=false) {
+        std::array<ID3D11ShaderResourceView*,9> srvs{};
+        std::array<ID3D11UnorderedAccessView*,4> uavs{};
+        for (unsigned i=0;i<8;++i) if (inputs[i]) srvs[i]=inputs[i]->srv.Get();
+        if (bindLut) srvs[8]=lanczosSrv.Get();
+        for (unsigned i=0;i<4;++i) if (outputs[i]) uavs[i]=outputs[i]->uav.Get();
         context->UpdateSubresource(constants.Get(),0,nullptr,&params,0,0);
         context->CSSetShader(shaders[entry].Get(),nullptr,0);
         context->CSSetConstantBuffers(0,1,constants.GetAddressOf());
@@ -186,14 +217,24 @@ public:
 constexpr unsigned width=16,height=8;
 std::vector<Pixel> fill(Pixel p) { return std::vector<Pixel>(width*height,p); }
 Parameters parameters() { Parameters p; p.source=p.inference={width,height}; return p; }
+Parameters hdrParameters(bool reduced=false,float sdrWhiteNits=203.f,float hdrPeakNits=1000.f) {
+    Parameters p=parameters();
+    p.hdr=reduced ? 3u : 1u;
+    p.hdrWhiteScale=sdrWhiteNits/80.f;
+    p.invHdrWhiteScale=1.f/p.hdrWhiteScale;
+    p.hdrPeakScale=std::clamp(hdrPeakNits/sdrWhiteNits,1.f,125.f);
+    p.hdrHiEnd=std::max(1.05f,std::cbrt(p.hdrPeakScale));
+    p.hdrShoulder=1.f;
+    p.hdrLogPeakDenom=std::log1p(p.hdrPeakScale/p.hdrShoulder);
+    p.hdrInvLogPeakDenom=1.f/p.hdrLogPeakDenom;
+    return p;
+}
 void equalPixels(const std::vector<Pixel>& a,const std::vector<Pixel>& b,const char* message) {
     require(a.size()==b.size() && std::memcmp(a.data(),b.data(),a.size()*sizeof(Pixel))==0,message);
 }
 
 void directComposeContracts(Gpu& gpu) {
     auto p=parameters(); p.af=0; p.history=1; p.motion=1; p.weight=.95f;
-    // Non-power-of-two extents exercise the UV/sample-center arithmetic used
-    // by Temporal instead of making SampleLevel trivially equivalent to Load.
     constexpr unsigned directWidth=257,directHeight=145;
     p.source=p.inference={directWidth,directHeight};
     auto filled=[](Pixel value) { return std::vector<Pixel>(directWidth*directHeight,value); };
@@ -222,8 +263,6 @@ void directComposeContracts(Gpu& gpu) {
         p.view=view; p.mix=mix;
         compare("Same-size AF-off direct composition differs from Temporal -> Compose");
     }
-    // Compose duplicates Temporal's sanitizing guard so finite and invalid
-    // observations also keep the same diagnostic and transparent-edge output.
     p.view=0; p.mix=1;
     for (unsigned debug=1;debug<=7;++debug) {
         p.debug=debug;
@@ -253,8 +292,6 @@ void directComposeContracts(Gpu& gpu) {
         compare("AF-off direct composition ignored residual validity");
         equalPixels(gpu.read(directOutput),gpu.read(source),"Invalid residual validity changed the original");
     }
-    // Exercise the actual invalid-reuse producer contract. A rejected residual
-    // has both RGB and validity zero, so direct composition cannot revive it.
     auto reference=gpu.texture(directWidth,directHeight,filled({.8f,.7f,.6f,1}));
     auto historical=gpu.texture(directWidth,directHeight,filled({.02f,-.01f,.03f,1}));
     p=parameters(); p.residualReuse=1; p.residualAge=1;
@@ -263,7 +300,18 @@ void directComposeContracts(Gpu& gpu) {
     equalPixels(gpu.read(delta),filled({0,0,0,0}),"Rejected reuse violated the direct-composition observation contract");
     compare("AF-off direct composition resurrected a rejected reuse correction");
     equalPixels(gpu.read(directOutput),gpu.read(source),"Rejected reuse changed the current source or alpha");
-    std::cout << "Shader direct composition: same-size AF-off normal/finite diagnostics, mix, alpha, signed gamut, non-finite guard and rejected reuse passed\n";
+
+    // Reduced-res AF-off direct Compose (hardware bilinear) must match Temporal -> Compose.
+    auto largeSource=gpu.texture(width*2,height*2,std::vector<Pixel>(width*height*4,{.15f,.1f,.05f,.5f}));
+    auto smallDelta=gpu.texture(width,height,fill({.03f,-.02f,.015f,1}));
+    auto smallMetrics=gpu.texture(width,height,fill({0,1,1,1}));
+    auto largeStable=gpu.texture(width*2,height*2),largeRef=gpu.texture(width*2,height*2),largeDirect=gpu.texture(width*2,height*2);
+    auto sp=parameters(); sp.source={width*2,height*2}; sp.inference={width,height}; sp.af=0;
+    gpu.run(Gpu::Temporal,sp,sp.source,{&smallDelta,nullptr,&largeSource},{&largeStable});
+    gpu.run(Gpu::Compose,sp,sp.source,{&largeSource,&largeStable,&smallMetrics},{&largeRef});
+    gpu.run(Gpu::Compose,sp,sp.source,{&largeSource,&smallDelta,&smallMetrics},{&largeDirect});
+    equalPixels(gpu.read(largeDirect),gpu.read(largeRef),"Reduced-res AF-off direct Compose differs from Temporal -> Compose");
+    std::cout << "Shader direct composition: same-size & reduced-res AF-off, diagnostics, mix, alpha, signed gamut, non-finite guard and rejected reuse passed\n";
 }
 
 void colorContracts(Gpu& gpu) {
@@ -310,8 +358,6 @@ void colorContracts(Gpu& gpu) {
         "Global chroma protection failed to suppress both Oklab a/b deltas");
     require(std::abs(protectedLab.r-baseLab.r)>.005f,"Global chroma protection suppressed lightness too");
 
-    // An equivalent candidate constructed from the shader's own raw bands must
-    // receive the same nonlinear controls. This detects controls-before-bands.
     std::vector<Pixel> originals(width*height),models(width*height);
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
         const float f=static_cast<float>((x+y)%3);
@@ -343,8 +389,6 @@ void colorContracts(Gpu& gpu) {
     const auto unbounded=add({.2f,.1f,.03f,1},gpu.read(delta)[width*3+4]);
     require(unbounded.r>1 || unbounded.g<0 || unbounded.b<0,"Delta clipped a signed/out-of-gamut intermediate");
 
-    // The lowered-inference path must interpolate the signed residual before
-    // limiting color, and must compose against the full-size premultiplied base.
     auto largeSource=gpu.texture(width*2,height*2,std::vector<Pixel>(width*height*4,{.1f,.05f,.015f,.5f}));
     auto largeStable=gpu.texture(width*2,height*2),largeOutput=gpu.texture(width*2,height*2);
     p.source={width*2,height*2}; p.mix=.1f;
@@ -383,6 +427,166 @@ void colorContracts(Gpu& gpu) {
     require(distance({mixed.r*2,mixed.g*2,mixed.b*2,1},{.32f,.26f,.16f,1})<.0007f,
         "Gamut mapping ran before output mixing");
     std::cout << "Shader color: exact proxy identity/mix/alpha, midtone, chroma protection, raw frequency order, signed residual and final gamut passed\n";
+}
+
+void hdrSchemeBContracts(Gpu& gpu) {
+    // Native HDR Scheme B (scRGB 1.0 == 80 nits, SDR white = 203 nits -> 2.5375, peak = 1000 nits -> 12.5).
+    std::vector<Pixel> hdrPixels(width*height);
+    const float hdrAlphas[]{0.f,.25f,.5f,1.f};
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const float a=hdrAlphas[x%4];
+        const float r=(2.0f+x*.4f)*a;   // spans 2.0 .. 8.0 scRGB (> 1.0!)
+        const float g=(3.0f+y*.5f)*a;   // spans 3.0 .. 6.5 scRGB
+        const float b=(1.2f+x*.2f)*a;
+        hdrPixels[y*width+x]={r,g,b,a};
+    }
+    auto source=gpu.texture(width,height,hdrPixels);
+    auto proxy=gpu.texture(width,height,{},DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto denoised=gpu.texture(width,height,{},DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto delta=gpu.texture(width,height),metrics=gpu.texture(width,height),output=gpu.texture(width,height);
+
+    // 1. Exact HDR proxy encoding into [0,1] + exact zero-residual identity + mix=0 passthrough.
+    auto p=hdrParameters(false);
+    gpu.run(Gpu::Proxy,p,p.inference,{&source},{&proxy});
+    const auto proxyPixels=gpu.read(proxy);
+    for (const auto& px : proxyPixels) {
+        require(std::isfinite(px.r) && px.r>=0 && px.r<=1 && px.g>=0 && px.g<=1 && px.b>=0 && px.b<=1,
+            "HDR Scheme B proxy left [0,1] range or produced non-finite value");
+    }
+    gpu.run(Gpu::Delta,p,p.inference,{&proxy,&proxy},{&delta,&metrics});
+    gpu.run(Gpu::Compose,p,p.source,{&source,&delta,&metrics},{&output});
+    equalPixels(gpu.read(output),gpu.read(source),"HDR Scheme B zero-residual identity altered original scRGB or alpha");
+
+    // 2. Positive HDR enhancement preserves >1.0 scRGB values without clamping to [0,1], and exact mix=0 passthrough.
+    auto boosted=proxyPixels;
+    for (auto& px : boosted) {
+        px.r=std::min(1.f,px.r+.04f);
+        px.g=std::min(1.f,px.g+.03f);
+        px.b=std::min(1.f,px.b+.02f);
+    }
+    gpu.upload(denoised,boosted);
+    gpu.run(Gpu::Delta,p,p.inference,{&proxy,&denoised},{&delta,&metrics});
+    p.mix=0;
+    gpu.run(Gpu::Compose,p,p.source,{&source,&delta,&metrics},{&output});
+    equalPixels(gpu.read(output),gpu.read(source),"HDR Scheme B mix=0 altered original scRGB or alpha");
+    p.mix=1;
+    gpu.run(Gpu::Compose,p,p.source,{&source,&delta,&metrics},{&output});
+    const auto enhanced=gpu.read(output);
+    const auto origRead=gpu.read(source);
+    bool observedAboveOne=false;
+    for (size_t i=0;i<enhanced.size();++i) {
+        require(enhanced[i].a==origRead[i].a,"HDR Scheme B enhancement changed alpha");
+        require(std::isfinite(enhanced[i].r) && std::isfinite(enhanced[i].g) && std::isfinite(enhanced[i].b),
+            "HDR Scheme B produced non-finite output");
+        if (origRead[i].a==1.f && origRead[i].r>2.f) {
+            require(enhanced[i].r>origRead[i].r+.05f,"HDR Scheme B failed to enhance >1.0 highlight or clamped to SDR");
+            observedAboveOne=true;
+        }
+    }
+    require(observedAboveOne,"HDR Scheme B test did not exercise >1.0 highlights");
+
+    // 3. HDR Oklab highlight protection suppresses excessive highlight brightening above SDR white.
+    auto pProt=hdrParameters(false); pProt.brightProtect=1.f;
+    gpu.run(Gpu::Delta,pProt,pProt.inference,{&proxy,&denoised},{&delta,&metrics});
+    gpu.run(Gpu::Compose,pProt,pProt.source,{&source,&delta,&metrics},{&output});
+    const auto protectedHdr=gpu.read(output);
+    const size_t brightIdx=width*3+15; // alpha=0.75, high scRGB
+    require(protectedHdr[brightIdx].r<enhanced[brightIdx].r && protectedHdr[brightIdx].r>=origRead[brightIdx].r,
+        "HDR Scheme B Oklab highlight protection did not attenuate bright highlight delta");
+
+    // 4. Reduced-res HDR Scheme B (hdr=3, deltaProxy + min/max-clamped Catmull-Rom) must NOT ring/overshoot!
+    const unsigned fullW=width*2,fullH=height*2;
+    std::vector<Pixel> fullHdr(fullW*fullH);
+    for (unsigned y=0;y<fullH;++y) for (unsigned x=0;x<fullW;++x) {
+        const float a=hdrAlphas[x%4];
+        const float v=x<fullW/2 ? 0.5f : 6.0f;
+        fullHdr[y*fullW+x]={v*a,v*0.9f*a,v*0.7f*a,a};
+    }
+    auto fullSrc=gpu.texture(fullW,fullH,fullHdr);
+    auto midProxy=gpu.texture(fullW,height);
+    auto smallProxy=gpu.texture(width,height,{},DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto smallDenoised=gpu.texture(width,height,{},DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto smallDelta=gpu.texture(width,height),smallMetrics=gpu.texture(width,height);
+    auto fullOut=gpu.texture(fullW,fullH);
+    auto pr=hdrParameters(true); pr.source={fullW,fullH}; pr.inference={width,height};
+    gpu.run(Gpu::ProxyVertical,pr,{fullW,height},{&fullSrc},{&midProxy},true);
+    gpu.run(Gpu::ProxyHorizontal,pr,pr.inference,{&midProxy},{&smallProxy},true);
+    // Sharp step in deltaProxy: 0 on left half, +0.08 on right half -> Catmull-Rom MUST stay within [0, +0.08].
+    std::vector<Pixel> stepDelta(width*height);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+        stepDelta[y*width+x]={x<width/2 ? 0.f : .08f, x<width/2 ? 0.f : .08f, x<width/2 ? 0.f : .08f, 1.f};
+    gpu.upload(smallDelta,stepDelta);
+    gpu.upload(smallMetrics,fill({0,1,1,1}));
+    gpu.run(Gpu::Compose,pr,pr.source,{&fullSrc,&smallDelta,&smallMetrics},{&fullOut});
+    const auto fullOutPx=gpu.read(fullOut), fullSrcPx=gpu.read(fullSrc);
+    for (size_t i=0;i<fullOutPx.size();++i) {
+        require(fullOutPx[i].a==fullSrcPx[i].a,"Reduced-res HDR Scheme B changed alpha");
+        require(std::isfinite(fullOutPx[i].r) && fullOutPx[i].r>=fullSrcPx[i].r-1e-3f,
+            "Reduced-res HDR Scheme B Catmull-Rom rang below min tap!");
+    }
+    const size_t brightFullIdx=fullW*6+fullW-1;
+    require(fullOutPx[brightFullIdx].r>fullSrcPx[brightFullIdx].r+.2f,
+        "Reduced-res HDR Scheme B failed to reconstruct bright highlight >1.0");
+    std::cout << "Shader HDR Scheme B: log-sRGB proxy, Lanczos2 LUT downsample, Oklab lScale, clamped Catmull-Rom, >1.0 preservation & alpha passed\n";
+}
+
+void denseFloatAndCompareContracts(Gpu& gpu) {
+    // DenseFloat 1:1, 0.5x scale, 0.25x scale, validMotion=0, NaN sanitization.
+    auto srcFlow=gpu.texture(32,16,std::vector<Pixel>(32*16,{-8.f,4.f,0,0}),DXGI_FORMAT_R16G16_FLOAT);
+    auto outFull=gpu.texture(32,16,{},DXGI_FORMAT_R32G32_FLOAT);
+    auto p=parameters(); p.flow={32,16}; p.flowColor={32,16}; p.inference={32,16}; p.flowDivisor=1.f; p.motion=1;
+    gpu.run(Gpu::DenseFloat,p,p.inference,{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&srcFlow},
+        {nullptr,nullptr,&outFull,nullptr});
+    auto mv=gpu.read(outFull);
+    require(std::abs(mv[32*5+7].r+8.f)<1e-3f && std::abs(mv[32*5+7].g-4.f)<1e-3f,"DenseFloat 1:1 vector mismatch");
+
+    // 0.5x downscale (1-tap bilinear path)
+    auto outHalf=gpu.texture(16,8,{},DXGI_FORMAT_R32G32_FLOAT);
+    p.inference={16,8};
+    gpu.run(Gpu::DenseFloat,p,p.inference,{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&srcFlow},
+        {nullptr,nullptr,&outHalf,nullptr});
+    mv=gpu.read(outHalf);
+    require(std::abs(mv[16*3+5].r+4.f)<1e-2f && std::abs(mv[16*3+5].g-2.f)<1e-2f,"DenseFloat 0.5x scaling mismatch");
+
+    // 0.25x downscale (4-tap box path)
+    auto outQuarter=gpu.texture(8,4,{},DXGI_FORMAT_R32G32_FLOAT);
+    p.inference={8,4};
+    gpu.run(Gpu::DenseFloat,p,p.inference,{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&srcFlow},
+        {nullptr,nullptr,&outQuarter,nullptr});
+    mv=gpu.read(outQuarter);
+    require(std::abs(mv[8*2+3].r+2.f)<1e-2f && std::abs(mv[8*2+3].g-1.f)<1e-2f,"DenseFloat 0.25x scaling mismatch");
+
+    // validMotion == 0 -> exact zero
+    p.motion=0;
+    gpu.run(Gpu::DenseFloat,p,p.inference,{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&srcFlow},
+        {nullptr,nullptr,&outQuarter,nullptr});
+    mv=gpu.read(outQuarter);
+    require(mv[0].r==0.f && mv[0].g==0.f,"DenseFloat did not zero output when validMotion==0");
+
+    // NaN/Inf sanitization
+    std::vector<Pixel> nanFlow(32*16,{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),0,0});
+    gpu.upload(srcFlow,nanFlow);
+    p.inference={32,16}; p.motion=1;
+    gpu.run(Gpu::DenseFloat,p,p.inference,{nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&srcFlow},
+        {nullptr,nullptr,&outFull,nullptr});
+    mv=gpu.read(outFull);
+    require(mv[0].r==0.f && mv[0].g==0.f,"DenseFloat failed to sanitize non-finite vectors");
+
+    // CompareInput LDS group-reduction contract
+    auto imgA=gpu.texture(32,16,std::vector<Pixel>(32*16,{.25f,.5f,.75f,1.f}));
+    auto imgB=gpu.texture(32,16,std::vector<Pixel>(32*16,{.25f,.5f,.75f,1.f}));
+    auto flag=gpu.texture(1,1,{},DXGI_FORMAT_R32_UINT);
+    Parameters cp{}; cp.source={32,16}; cp.inference={32,16};
+    gpu.run(Gpu::ClearChanged,cp,{1,1},{},{&flag});
+    gpu.run(Gpu::CompareInput,cp,{32,16},{&imgA,&imgB},{&flag});
+    require(gpu.read(flag)[0].r==0.f,"CompareInput reported change on identical inputs");
+    auto diffPixels=std::vector<Pixel>(32*16,{.25f,.5f,.75f,1.f});
+    diffPixels.back().r=.26f;
+    gpu.upload(imgB,diffPixels);
+    gpu.run(Gpu::ClearChanged,cp,{1,1},{},{&flag});
+    gpu.run(Gpu::CompareInput,cp,{32,16},{&imgA,&imgB},{&flag});
+    require(gpu.read(flag)[0].r==1.f,"CompareInput missed single corner pixel change");
+    std::cout << "Shader DenseFloat (1x/0.5x/0.25x/invalid/NaN) and LDS CompareInput contracts passed\n";
 }
 
 void temporalReuseContracts(Gpu& gpu) {
@@ -453,8 +657,6 @@ void temporalReuseContracts(Gpu& gpu) {
     gpu.run(Gpu::Reuse,p,p.inference,{&source,&history,&reference,&motion,&motion,&motion},{&result});
     equalPixels(gpu.read(result),fill({0,0,0,0}),"Reuse accepted an unavailable motion chain");
 
-    // Magpie 0.6.13 NVOF local history recovery contracts:
-    // 1. Stationary textured block with bad motion recovers residual in Reuse.
     std::vector<Pixel> textured(width*height), shifted(width*height), residualPattern(width*height);
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
         const float r=.15f+((x%4)*.06f)+((y%3)*.04f);
@@ -477,27 +679,23 @@ void temporalReuseContracts(Gpu& gpu) {
     require(distance(recoveredStationary[width*3+4],residualPattern[width*3+4])<.0001f &&
         recoveredStationary[width*3+4].a==1,"NVOF stationary 3x3 recovery failed in Reuse");
 
-    // 2. Shifted textured block (+2 px) with bad motion recovers via 8x8 tile search.
     gpu.upload(texSrc,shifted);
     gpu.run(Gpu::Reuse,p,p.inference,{&texSrc,&texRes,&texRef,&badMotion,&badMotion,&badMotion},{&result});
     const auto recoveredShifted=gpu.read(result);
     require(distance(recoveredShifted[width*3+6],residualPattern[width*3+4])<.0001f &&
         recoveredShifted[width*3+6].a>.99f,"NVOF 8x8 local patch recovery failed for shifted block in Reuse");
 
-    // 3. Alpha mismatch still rejects recovery.
     auto alphaMismatch=shifted;
     for (auto& px : alphaMismatch) { px.r*=.5f; px.g*=.5f; px.b*=.5f; px.a=.5f; }
     gpu.upload(texSrc,alphaMismatch);
     gpu.run(Gpu::Reuse,p,p.inference,{&texSrc,&texRes,&texRef,&badMotion,&badMotion,&badMotion},{&result});
     equalPixels(gpu.read(result),fill({0,0,0,0}),"NVOF local recovery bypassed alpha mismatch rejection");
 
-    // 4. Flat untextured tile with bad motion must not accept arbitrary offsets.
     gpu.upload(texSrc,fill({.2f,.25f,.3f,1}));
     gpu.upload(texRef,fill({.7f,.2f,.1f,1}));
     gpu.run(Gpu::Reuse,p,p.inference,{&texSrc,&texRes,&texRef,&badMotion,&badMotion,&badMotion},{&result});
     equalPixels(gpu.read(result),fill({0,0,0,0}),"NVOF local recovery falsely accepted flat mismatch");
 
-    // 5. Temporal NVOF recovery: shifted textured block with bad motion blends recovered history.
     gpu.upload(texSrc,shifted);
     gpu.upload(texRef,textured);
     auto curObs=gpu.texture(width,height,fill({.03f,.03f,.03f,1}));
@@ -521,6 +719,8 @@ int main() {
         Gpu gpu;
         directComposeContracts(gpu);
         colorContracts(gpu);
+        hdrSchemeBContracts(gpu);
+        denseFloatAndCompareContracts(gpu);
         temporalReuseContracts(gpu);
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

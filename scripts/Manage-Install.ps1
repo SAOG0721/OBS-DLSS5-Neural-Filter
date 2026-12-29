@@ -325,10 +325,12 @@ function Get-InstallPayloadFiles([string]$ResolvedPackageRoot) {
             if (-not $allowedPrefix) {
                 throw "Unexpected file outside owned plugin payload: $($item.FullName)"
             }
-            if ($item.Extension -match '^(?i)\.(exe|pdb|lib|exp|cmd|ps1)$') {
+            $relative = $full.Substring($ResolvedPackageRoot.TrimEnd('\', '/').Length + 1)
+            $isAllowedExtractor = ($relative -ieq 'obs-plugins\64bit\runtime\dlssnr-amd\dlssnr_extract_model.exe')
+            if ($item.Extension -match '^(?i)\.(pdb|lib|exp|cmd|ps1)$' -or
+                ($item.Extension -ieq '.exe' -and -not $isAllowedExtractor)) {
                 throw "Disallowed payload artifact in package: $($item.Name)"
             }
-            $relative = $full.Substring($ResolvedPackageRoot.TrimEnd('\', '/').Length + 1)
             $files += ,[pscustomobject]@{
                 Relative = $relative
                 Source   = $full
@@ -647,6 +649,12 @@ try {
                 $full = Join-SafeChildPath $target $rel
                 if (Test-Path -LiteralPath $full -PathType Leaf) { $null = $ownedFiles.Add($full) }
             }
+            $amdRuntimeDir = Join-SafeChildPath $target 'obs-plugins\64bit\runtime\dlssnr-amd'
+            if (Test-Path -LiteralPath $amdRuntimeDir -PathType Container) {
+                foreach ($f in @(Get-ChildItem -LiteralPath $amdRuntimeDir -File -Recurse)) {
+                    $null = $ownedFiles.Add((Join-SafeChildPath $target (Resolve-FullPath $f.FullName).Substring($target.TrimEnd('\', '/').Length + 1)))
+                }
+            }
             $pluginDataDir = Join-SafeChildPath $target 'data\obs-plugins\obs-dlss5'
             if (Test-Path -LiteralPath $pluginDataDir -PathType Container) {
                 foreach ($f in @(Get-ChildItem -LiteralPath $pluginDataDir -File -Recurse)) {
@@ -683,6 +691,12 @@ try {
                 $subDirs = @(Get-ChildItem -LiteralPath $pluginDataDir -Directory -Recurse | Sort-Object { $_.FullName.Length } -Descending)
                 foreach ($sd in $subDirs) { $pruneDirs += $sd.FullName }
                 $pruneDirs += $pluginDataDir
+            }
+            $amdRuntimeDir = Join-SafeChildPath $target 'obs-plugins\64bit\runtime\dlssnr-amd'
+            if (Test-Path -LiteralPath $amdRuntimeDir -PathType Container) {
+                $amdSubDirs = @(Get-ChildItem -LiteralPath $amdRuntimeDir -Directory -Recurse | Sort-Object { $_.FullName.Length } -Descending)
+                foreach ($sd in $amdSubDirs) { $pruneDirs += $sd.FullName }
+                $pruneDirs += $amdRuntimeDir
             }
             $pruneDirs += (Join-SafeChildPath $target 'obs-plugins\64bit\runtime\rtx50')
             $pruneDirs += (Join-SafeChildPath $target 'obs-plugins\64bit\runtime')

@@ -29,7 +29,9 @@ extern "C" {
  X(gs_enable_blending) X(gs_clear) X(gs_ortho) X(gs_get_color_space) \
  X(gs_framebuffer_srgb_enabled) X(gs_enable_framebuffer_srgb)
 #define NEURAL_OBS_OPTIONAL(X) X(obs_source_get_color_space) X(obs_get_video_frame_time) X(obs_get_version_string) X(obs_get_module_data_path) X(obs_source_media_get_time) \
- X(obs_get_video_info) X(obs_source_get_canvas) X(obs_canvas_get_video_info) X(obs_canvas_release) \
+ X(obs_get_video_info) X(obs_get_video_sdr_white_level) X(obs_get_video_hdr_nominal_peak_level) \
+ X(obs_source_get_canvas) X(obs_canvas_get_video_info) X(obs_canvas_release) \
+ X(obs_get_base_effect) X(gs_effect_set_float) X(gs_effect_set_texture_srgb) \
  X(obs_property_visible) X(obs_property_description) X(obs_property_long_description) X(obs_property_text_info_type) \
  X(obs_property_int_set_suffix) X(obs_property_float_set_suffix) \
  X(obs_property_list_item_disable) X(obs_property_list_item_disabled) \
@@ -45,6 +47,8 @@ struct ObsApi {
     using Resolver=void*(*)(const char*);
     bool bind(Resolver resolver,std::string& reason);
     float videoTargetFps(const obs_source_t* owner) const;
+    float videoSdrWhiteLevel() const;
+    float videoHdrNominalPeakLevel() const;
 };
 extern ObsApi api;
 const char* text(const char* key);

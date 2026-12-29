@@ -9,9 +9,10 @@ Run commands from the repository root. In the separately provided source ZIP, th
 - OBS Studio public headers. The current build uses the OBS 32.2.2 headers.
 - NVIDIA DLSS/NGX SDK containing `include/nvsdk_ngx.h` and `lib/Windows_x86_64/x64/nvsdk_ngx_s.lib`.
 - AMD FidelityFX SDK v2.3.0, including `Kits/FidelityFX`.
-- NVIDIA Optical Flow API headers, including `nvOpticalFlowD3D11.h` and `nvOpticalFlowD3D12.h`. The current build uses the headers from dxvk-nvapi's `inc/nvofapi`.
-- The x64 Windows SDK `dxc.exe` shader compiler.
-- A compatible `nvngx_dlssnr.dll` for neural GPU tests and distribution packaging.
+- Project Laminar v0.5.0 (`https://github.com/SAOG0721/Laminar`, MPL-2.0) supplied via `LAMINAR_SDK_ROOT` (compiled statically into `neural_flow` with build-time `fxc.exe`; zero extra runtime DLLs).
+- NVIDIA Optical Flow API headers, including `nvOpticalFlowD3D11.h`. The current build uses the headers from dxvk-nvapi's `inc/nvofapi`.
+- The x64 Windows SDK `dxc.exe` (for FidelityFX shaders) and `fxc.exe` (for build-time precompilation of Laminar SM 5.0 shaders and `data/neural.hlsl`).
+- A compatible `nvngx_dlssnr.dll` for neural GPU tests and distribution packaging, and optionally the `dlssnr-amd` preview runtime directory for AMD RDNA3/4 packaging.
 
 SDKs are supplied separately. The build reads their paths from explicit parameters; the installed plugin uses its private runtime folder.
 
@@ -25,6 +26,7 @@ Use a Visual Studio developer PowerShell and replace the example dependency path
   -NgxSdkRoot 'D:\deps\DLSS' `
   -FidelityFxSdkRoot 'D:\deps\FSR-SDK-v2.3.0' `
   -NvOfSdkRoot 'D:\deps\nvofapi' `
+  -LaminarSdkRoot 'D:\deps\Laminar' `
   -DxcPath 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe' `
   -RuntimeDll 'D:\deps\nvngx_dlssnr.dll'
 ```
@@ -53,15 +55,15 @@ For NVENC recording, run a copy of the harness located in the isolated OBS runti
 ## Package
 
 ```powershell
-python .\scripts\Prepare-Distribution.py --version 0.2.1 --runtime 'D:\deps\community\nvngx_dlssnr.dll' --rtx50-runtime 'D:\deps\rtx50\nvngx_dlssnr.dll'
-python .\scripts\Package-Verified.py --candidate dist/0.2.1 --output-stem DLSS5-Neural-Filter-0.2.1
+python .\scripts\Prepare-Distribution.py --version 0.4.0 --runtime 'D:\deps\community\nvngx_dlssnr.dll' --rtx50-runtime 'D:\deps\rtx50\nvngx_dlssnr.dll' --amd-runtime-dir 'D:\deps\dlssnr-amd'
+python .\scripts\Package-Verified.py --candidate dist/0.4.0 --output-stem DLSS5-Neural-Filter-0.4.0
 ```
 
-The first command creates a fresh internal staging directory with the plugin, runtime, resources, licenses, a short installation guide and a validation manifest. It will not merge into an existing versioned directory.
+The first command creates a fresh internal staging directory with the plugin, runtime, resources, licenses (including `MPL-2.0.txt` for Project Laminar), a short installation guide, the one-click installer scripts (`Install.cmd`, `Uninstall.cmd`, `installer/Manage-Install.ps1`), and a validation manifest. It will not merge into an existing versioned directory.
 
-`--rtx50-runtime` is optional and includes the NVIDIA original as a selectable option in the same main ZIP. A release build can supply `--validation-report report.json`; the report's `PluginSHA256` and `RuntimeSHA256` must match the selected DLLs. It provides `Validation`, `ValidatedHostVersions`, `ValidatedGPU` and `PendingAcceptance`. Without a paired report, the manifest records no validation claims.
+`--rtx50-runtime` is optional and includes the NVIDIA original as a selectable option in the same main ZIP. `--amd-runtime-dir` is optional and stages the zero-weight AMD RDNA3/4 preview runtime (`dlssnr_core.dll`, `dlssnr_extract_model.exe`, `aco/`, `shaders/`) under `bin/64bit/runtime/dlssnr-amd/` (packaged as `obs-plugins/64bit/runtime/dlssnr-amd/`); `Package-Verified.py` explicitly allowlists only `obs-plugins/64bit/runtime/dlssnr-amd/dlssnr_extract_model.exe` in the Windows ZIP while continuing to forbid stray executables and forbidding all `.dll`/`.exe` binaries in the `-source.zip`. A release build can supply `--validation-report report.json`; the report's `PluginSHA256` and `RuntimeSHA256` must match the selected DLLs. It provides `Validation`, `ValidatedHostVersions`, `ValidatedGPU` and `PendingAcceptance`. Without a paired report, the manifest records no validation claims.
 
-The second command checks the DLL and resources, pairs the package with the current source, and creates the Windows ZIP, source ZIP and SHA256 files. The Windows ZIP contains only `obs-plugins/`, `data/` and `安装说明.txt`: its directories can be merged directly into the OBS installation root. Licenses and third-party notices are in `data/obs-plugins/obs-dlss5/`. Internal manifests and installation scripts are excluded from that ZIP.
+The second command checks the DLL and resources, pairs the package with the current source, and creates the Windows ZIP, source ZIP and SHA256 files. The Windows ZIP contains `obs-plugins/`, `data/`, `安装说明.txt`, and the one-click installer files (`Install.cmd`, `Uninstall.cmd`, `installer/Manage-Install.ps1`): `obs-plugins/` and `data/` can also be merged directly into the OBS installation root. Licenses and third-party notices are in `data/obs-plugins/obs-dlss5/`. Internal manifests remain outside the public ZIP.
 
 Source selection includes production code, resources, licenses, developer scripts, tests and the public build/installation guides. Local test output, SDKs, historical notes and machine-specific helper scripts are excluded. The staging manifest records both its internal file paths and the final archive paths; packaging checks the exact archived file set, hashes and ZIP CRC.
 
@@ -84,8 +86,8 @@ The host probe uses an isolated libobs context without the user's OBS configurat
 
 ## 中文说明
 
-在仓库根目录运行命令；源码 ZIP 解压后的 `obs` 目录就是项目根目录。准备 VS 2022 C++、Windows SDK、CMake、Python，以及上面列出的 OBS、DLSS/NGX、FidelityFX 和 Optical Flow 依赖，再将示例路径替换为实际位置。
+在仓库根目录运行命令；源码 ZIP 解压后的 `obs` 目录就是项目根目录。准备 VS 2022 C++、Windows SDK（含 `dxc.exe` 与 `fxc.exe`）、CMake、Python，以及上面列出的 OBS、DLSS/NGX、FidelityFX、Project Laminar v0.5.0（`LAMINAR_SDK_ROOT`）和 Optical Flow 依赖，再将示例路径替换为实际位置。
 
-`Build-Local.ps1` 构建 Release 并运行合同测试；提供 `-RuntimeDll` 时执行真实神经推理检查。`Prepare-Distribution.py` 整理内部暂存目录，`Package-Verified.py` 生成配套二进制、源码 ZIP 和校验文件。主分发包仅保留与 OBS 根目录对应的 `obs-plugins`、`data` 及 `安装说明.txt`，复制合并即可安装；打包时检查实际归档的文件集合、哈希和 ZIP CRC。
+`Build-Local.ps1` 构建 Release 并运行合同测试；提供 `-RuntimeDll` 时执行真实神经推理检查。`Prepare-Distribution.py` 整理内部暂存目录（支持可选 `--rtx50-runtime` 与 `--amd-runtime-dir`），`Package-Verified.py` 生成配套二进制、源码 ZIP 和校验文件。主分发包包含与 OBS 根目录对应的 `obs-plugins`、`data`、`安装说明.txt` 及一键安装/卸载脚本（`Install.cmd`、`Uninstall.cmd`、`installer/Manage-Install.ps1`），支持脚本安装或直接复制合并；源码 ZIP 严禁包含任何 `.dll`/`.exe` 二进制，打包时检查实际归档的文件集合、哈希和 ZIP CRC。
 
 项目源码采用 GPL-3.0-only；外部依赖许可见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

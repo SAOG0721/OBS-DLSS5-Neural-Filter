@@ -91,7 +91,43 @@ int main() {
         for (unsigned i=169;i<=312;++i) badUpgrade.observe(i,{1920,1080},settings,i,6,0,0,16,4,2);
         require(badUpgrade.proposal==95,"Blocked upshift tier retried without meaningful headroom drop beyond failure baseline");
 
-        std::cout << "OBS cycle identity, epochs, safe adaptive tiers, manual preservation, trial/restore, fixed-bottleneck and FPS budgets passed\n";
+        // 6. P0 #3: Alternating mode with heavy scalable flow/reuse does NOT falsely lock fixedBottleneck.
+        settings.processingMode=1; settings.updateInterval=2; settings.targetFps=60;
+        detail::AdaptiveResolution altFlow;
+        for (unsigned i=1;i<=24;++i) altFlow.observe(i,{1920,1080},settings,i,18,14,0,16,15,3,11);
+        require(altFlow.proposal==95,"Alternating + scalable flow falsely locked fixed-bottleneck: "+altFlow.reason);
+        detail::AdaptiveResolution altProportional;
+        for (unsigned i=1;i<=24;++i) altProportional.observe(i,{1920,1080},settings,i,18,14,0,16,15,3);
+        require(altProportional.proposal==95,"Alternating fallback split falsely locked fixed-bottleneck: "+altProportional.reason);
+
+        // 7. Magpie 0.7.x GPU-busy telemetry saturation descent, relief acceptance, and >=82% upgrade guard.
+        settings.processingMode=0;
+        detail::AdaptiveResolution gpuBusyGuard;
+        for (unsigned i=1;i<=24;++i) gpuBusyGuard.observe(i,{1920,1080},settings,i,10,0,0,16,8,2,-1.0,96.5,1.0);
+        require(gpuBusyGuard.proposal==95,"GPU busy >= 96% did not trigger adaptive downshift: "+gpuBusyGuard.reason);
+        gpuBusyGuard.switched(95);
+        for (unsigned i=25;i<=72;++i) gpuBusyGuard.observe(i,{1920,1080},settings,i,10,0,0,16,8,2,-1.0,91.0,1.0);
+        require(gpuBusyGuard.percent==95 && gpuBusyGuard.proposal==95 && !gpuBusyGuard.trial.has_value(),
+            "GPU busy relief >= 3.5% did not accept downshift trial: "+gpuBusyGuard.reason);
+        detail::AdaptiveResolution gpuBusyUpgradeBlock;
+        gpuBusyUpgradeBlock.switched(95);
+        for (unsigned i=1;i<=144;++i) gpuBusyUpgradeBlock.observe(i,{1920,1080},settings,i,5,0,0,16,3,2,-1.0,85.0,1.0);
+        require(gpuBusyUpgradeBlock.proposal==95,"GPU busy >= 82% did not block upgrade: "+gpuBusyUpgradeBlock.reason);
+
+        // 8. Magpie 0.7.x interval jitter guard (>= 1.25) triggers descent, accepts >=15% relief, and blocks upgrades.
+        detail::AdaptiveResolution jitterGuard;
+        for (unsigned i=1;i<=24;++i) jitterGuard.observe(i,{1920,1080},settings,i,12.5,0,0,16,10,2,-1.0,-1.0,1.35);
+        require(jitterGuard.proposal==95,"Frame interval jitter >= 1.25 did not trigger downshift: "+jitterGuard.reason);
+        jitterGuard.switched(95);
+        for (unsigned i=25;i<=72;++i) jitterGuard.observe(i,{1920,1080},settings,i,12.5,0,0,16,10,2,-1.0,-1.0,1.05);
+        require(jitterGuard.percent==95 && jitterGuard.proposal==95 && !jitterGuard.trial.has_value(),
+            "Jitter relief >= 15% did not accept downshift trial: "+jitterGuard.reason);
+        detail::AdaptiveResolution jitterUpgradeBlock;
+        jitterUpgradeBlock.switched(95);
+        for (unsigned i=1;i<=144;++i) jitterUpgradeBlock.observe(i,{1920,1080},settings,i,5,0,0,16,3,2,-1.0,-1.0,1.30);
+        require(jitterUpgradeBlock.proposal==95,"Frame interval jitter >= 1.25 did not block upgrade: "+jitterUpgradeBlock.reason);
+
+        std::cout << "OBS cycle identity, epochs, safe adaptive tiers, manual preservation, trial/restore, fixed-bottleneck, alternating flow split, GPU-busy/jitter guards and FPS budgets passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

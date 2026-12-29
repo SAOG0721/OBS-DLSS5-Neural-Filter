@@ -41,12 +41,18 @@ struct AdaptiveResolution {
         int from=100,to=100;
         bool up=false;
         double baselineWork=0,baselineScalable=0,baselineAge=0,baselineBusyRate=0;
+        double baselineGpuBusy=-1.0,baselineJitter=1.0;
+        bool baselineGpuKnown=false,baselineJitterKnown=false;
         unsigned windows=0,good=0,bad=0;
     };
     int percent=100,proposal=100;
     unsigned cycles=0,samples=0,headroomWindows=0;
     std::uint64_t lastCycle=0,lastCompleted=0,previousBusy=0;
     double totalMs=0,totalScalableMs=0,totalFixedMs=0;
+    double totalGpuBusySum=0;
+    unsigned gpuBusySamples=0;
+    std::array<double,64> jitterSamples{};
+    unsigned jitterCount=0;
     std::optional<Trial> trial,pendingTrial;
     std::array<FailedTier,kTierCount> failedDown{},failedUp{};
     bool restoring=false;
@@ -54,7 +60,10 @@ struct AdaptiveResolution {
     static unsigned tierIndex(int value) noexcept {
         return static_cast<unsigned>(std::clamp((value-25)/5,0,static_cast<int>(kTierCount-1)));
     }
-    void clearWindow() noexcept { cycles=samples=0; totalMs=totalScalableMs=totalFixedMs=0; }
+    void clearWindow() noexcept {
+        cycles=samples=0; totalMs=totalScalableMs=totalFixedMs=0;
+        totalGpuBusySum=0; gpuBusySamples=0; jitterCount=0;
+    }
     void invalidateMeasurements(const char* why="measurements reset") {
         clearWindow(); headroomWindows=0;
         trial.reset(); pendingTrial.reset();
@@ -80,10 +89,17 @@ struct AdaptiveResolution {
     }
     // Sampling is keyed to completed full observations and independent input
     // cycles. Preview polling never changes the measurement window.
+    // Optional telemetry hooks:
+    // - scalableLightMs < 0 splits lightMs proportionally (never 100% fixed).
+    // - totalGpuBusyPercent < 0 means GPU busy telemetry is unavailable.
+    // - intervalJitterRatio >= 1.25 activates Magpie 0.7.x jitter pressure/guard.
     void observe(std::uint64_t cycle,Extent source,const Settings& settings,
                  std::uint64_t complete,double fullMs,double lightMs,
                  std::uint64_t busy,double outputAgeMs,
-                 double scalableFullMs=-1.0,double fixedFullMs=0.0) {
+                 double scalableFullMs=-1.0,double fixedFullMs=0.0,
+                 double scalableLightMs=-1.0,
+                 double totalGpuBusyPercent=-1.0,
+                 double intervalJitterRatio=1.0) {
         if (!(settings.scaling && settings.resolutionControl==0)) {
             if (reason!="manual") invalidateMeasurements("manual");
             else { proposal=percent; clearWindow(); headroomWindows=0; }
@@ -91,13 +107,35 @@ struct AdaptiveResolution {
         }
         if (cycle==lastCycle) return;
         lastCycle=cycle; ++cycles;
+        if (std::isfinite(totalGpuBusyPercent) && totalGpuBusyPercent>=0.0) {
+            totalGpuBusySum+=std::clamp(totalGpuBusyPercent,0.0,100.0);
+            ++gpuBusySamples;
+        }
+        if (std::isfinite(intervalJitterRatio) && intervalJitterRatio>0.0 && jitterCount<jitterSamples.size()) {
+            jitterSamples[jitterCount++]=intervalJitterRatio;
+        }
         if (complete!=lastCompleted && fullMs>0) {
-            const double interval=settings.processingMode ? settings.updateInterval : 1;
-            const double scalable=scalableFullMs>=0 ? scalableFullMs : fullMs;
-            const double fixed=scalableFullMs>=0 ? fixedFullMs : 0.0;
-            totalMs+=fullMs/interval+(settings.processingMode ? lightMs : 0);
-            totalScalableMs+=scalable/interval;
-            totalFixedMs+=fixed/interval+(settings.processingMode ? lightMs : 0);
+            const double interval=settings.processingMode ? settings.updateInterval : 1.0;
+            const double lightWeight=settings.processingMode ? (interval-1.0)/interval : 0.0;
+            const double scalable=scalableFullMs>=0.0 ? scalableFullMs : fullMs;
+            const double fixed=scalableFullMs>=0.0 ? std::max(0.0,fixedFullMs) : 0.0;
+            double lightScalable=0.0,lightFixed=0.0;
+            if (settings.processingMode && lightMs>0.0) {
+                if (scalableLightMs>=0.0) {
+                    lightScalable=std::clamp(scalableLightMs,0.0,lightMs);
+                    lightFixed=std::max(0.0,lightMs-lightScalable);
+                } else if (scalableFullMs>=0.0) {
+                    const double ratio=fullMs>0.0 ? std::clamp(scalable/fullMs,0.0,1.0) : 0.5;
+                    lightScalable=lightMs*ratio;
+                    lightFixed=lightMs-lightScalable;
+                } else {
+                    lightScalable=lightMs;
+                    lightFixed=0.0;
+                }
+            }
+            totalMs+=fullMs/interval+lightMs*lightWeight;
+            totalScalableMs+=scalable/interval+lightScalable*lightWeight;
+            totalFixedMs+=fixed/interval+lightFixed*lightWeight;
             ++samples; lastCompleted=complete;
         }
         if (cycles<24 || samples<4 || proposal!=percent) return;
@@ -107,9 +145,27 @@ struct AdaptiveResolution {
         const double budget=1000.0/std::clamp(static_cast<double>(settings.targetFps),1.0,240.0);
         const auto busyDelta=busy>=previousBusy ? busy-previousBusy : 0;
         const double busyRate=static_cast<double>(busyDelta)/cycles;
-        const bool pressure=avgWork>budget*.85 || busyDelta>cycles/3 || outputAgeMs>budget*3;
-        const bool headroom=avgWork<budget*.58 && busyDelta==0 && outputAgeMs<budget*2;
-        const bool fixedBottleneck=pressure && busyDelta<=cycles/3 && outputAgeMs<=budget*3 &&
+        const bool totalGpuKnown=gpuBusySamples>0;
+        const double avgGpuBusy=totalGpuKnown ? totalGpuBusySum/gpuBusySamples : -1.0;
+        const bool jitterKnown=jitterCount>0;
+        double jitterP90=1.0;
+        if (jitterKnown) {
+            const unsigned nth=static_cast<unsigned>(std::ceil(static_cast<double>(jitterCount)*0.9))-1u;
+            std::nth_element(jitterSamples.begin(),jitterSamples.begin()+nth,jitterSamples.begin()+jitterCount);
+            jitterP90=jitterSamples[nth];
+        }
+        const bool gpuSaturated=totalGpuKnown && avgGpuBusy>=94.0 && avgScalable>=1.0 &&
+            (busyRate>=0.05 || (jitterKnown && jitterP90>=1.25) || avgGpuBusy>=96.0);
+        const bool jitterPressure=jitterKnown && jitterP90>=1.25 && avgScalable>=budget*0.12 &&
+            (avgWork>budget*0.70 || busyDelta>0 || (totalGpuKnown && avgGpuBusy>=88.0));
+        const bool pressure=avgWork>budget*.85 || busyDelta>cycles/3 || outputAgeMs>budget*3 ||
+            gpuSaturated || jitterPressure;
+        const bool gpuBusyAllowsUpgrade=!totalGpuKnown || avgGpuBusy<82.0;
+        const bool jitterAllowsUpgrade=!jitterKnown || jitterP90<1.25;
+        const bool headroom=avgWork<budget*.58 && busyDelta==0 && outputAgeMs<budget*2 &&
+            gpuBusyAllowsUpgrade && jitterAllowsUpgrade;
+        const bool fixedBottleneck=pressure && !gpuSaturated && !jitterPressure &&
+            busyDelta<=cycles/3 && outputAgeMs<=budget*3 &&
             avgScalable<budget*.25 && avgFixed>budget*.65;
         const int minimum=safeMinimumPercent(source);
 
@@ -117,11 +173,16 @@ struct AdaptiveResolution {
             auto& t=*trial;
             ++t.windows;
             if (!t.up) {
+                const bool telemetryRelief=
+                    (t.baselineGpuKnown && totalGpuKnown && t.baselineGpuBusy-avgGpuBusy>=3.5) ||
+                    (t.baselineJitterKnown && jitterKnown && t.baselineJitter>=1.25 &&
+                        (t.baselineJitter-jitterP90)/t.baselineJitter>=0.15);
                 const bool benefit=
                     (t.baselineWork-avgWork>=std::max(0.35,t.baselineWork*.04)) ||
                     (t.baselineScalable-avgScalable>=std::max(0.35,t.baselineScalable*.05)) ||
                     (busyRate<=t.baselineBusyRate*.75-0.04) ||
-                    (outputAgeMs<=t.baselineAge-budget*.25);
+                    (outputAgeMs<=t.baselineAge-budget*.25) ||
+                    telemetryRelief;
                 if (benefit) { ++t.good; t.bad=0; }
                 else { ++t.bad; t.good=0; }
                 if (headroom && avgWork<t.baselineWork*.65) ++headroomWindows;
@@ -188,7 +249,8 @@ struct AdaptiveResolution {
             const int candidate=std::max(minimum,percent-5);
             headroomWindows=0;
             if (!failedDown[tierIndex(candidate)].blocked) {
-                pendingTrial=Trial{percent,candidate,false,avgWork,avgScalable,outputAgeMs,busyRate,0,0,0};
+                pendingTrial=Trial{percent,candidate,false,avgWork,avgScalable,outputAgeMs,busyRate,
+                    avgGpuBusy,jitterP90,totalGpuKnown,jitterKnown,0,0,0};
                 proposal=candidate;
                 reason="over budget; warming "+std::to_string(proposal)+"%";
             } else {
@@ -198,7 +260,8 @@ struct AdaptiveResolution {
             const int candidate=percent+5;
             if (!failedUp[tierIndex(candidate)].blocked) {
                 if (++headroomWindows>=5) {
-                    pendingTrial=Trial{percent,candidate,true,avgWork,avgScalable,outputAgeMs,busyRate,0,0,0};
+                    pendingTrial=Trial{percent,candidate,true,avgWork,avgScalable,outputAgeMs,busyRate,
+                        avgGpuBusy,jitterP90,totalGpuKnown,jitterKnown,0,0,0};
                     proposal=candidate; headroomWindows=0;
                     reason="sustained headroom; warming "+std::to_string(proposal)+"%";
                 } else {

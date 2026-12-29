@@ -6,8 +6,10 @@ param(
     [Parameter(Mandatory)][string]$FidelityFxSdkRoot,
     [Parameter(Mandatory)][string]$NvOfSdkRoot,
     [Parameter(Mandatory)][string]$DxcPath,
+    [string]$LaminarSdkRoot='',
     [string]$RuntimeDll='',
-    [string]$PackageVersion='0.2.2',
+    [string]$AmdRuntimeDir='',
+    [string]$PackageVersion='0.4.0',
     [switch]$Package
 )
 $ErrorActionPreference='Stop'
@@ -23,6 +25,7 @@ $build=Join-Path $project 'build'
 $configure=@('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',
     "-DOBS_SOURCE_ROOT=$ObsSourceRoot","-DNGX_SDK_ROOT=$NgxSdkRoot","-DFIDELITYFX_SDK_ROOT=$FidelityFxSdkRoot",
     "-DNVOF_SDK_ROOT=$NvOfSdkRoot","-DDXC_PATH=$DxcPath")
+if ($LaminarSdkRoot) { $configure+="-DLAMINAR_SDK_ROOT=$LaminarSdkRoot" }
 & $cmake @configure
 if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
 & $cmake --build $build --config Release --parallel 6
@@ -40,5 +43,6 @@ if ($RuntimeDll) {
 if (!$Package) { return }
 $packageArgs=@('--version',$PackageVersion)
 if ($RuntimeDll) { $packageArgs+=@('--runtime',$RuntimeDll) }
+if ($AmdRuntimeDir) { $packageArgs+=@('--amd-runtime-dir',$AmdRuntimeDir) }
 & python (Join-Path $PSScriptRoot 'Prepare-Distribution.py') @packageArgs
 if ($LASTEXITCODE -ne 0) { throw 'Distribution preparation failed' }

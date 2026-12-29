@@ -47,8 +47,8 @@ def assert_zip(path, forbidden):
 def main():
     project = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidate', type=Path, default=Path('dist/0.2.2'))
-    parser.add_argument('--output-stem', default='DLSS5-Neural-Filter-0.2.2')
+    parser.add_argument('--candidate', type=Path, default=Path('dist/0.4.0'))
+    parser.add_argument('--output-stem', default='DLSS5-Neural-Filter-0.4.0')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', args.output_stem):
         parser.error('Output stem must be a single file name')
@@ -155,10 +155,12 @@ def main():
         for file, destination in archive_files:
             archive.write(file, destination)
     allowed_installer_scripts = {'Install.cmd', 'Uninstall.cmd', 'installer/Manage-Install.ps1'}
+    allowed_binary_exes = {'obs-plugins/64bit/runtime/dlssnr-amd/dlssnr_extract_model.exe'}
     assert_zip(
         binary_zip,
         lambda name: 'identity' in name.lower()
-        or name.lower().endswith(('.exe', '.pdb', '.lib', '.exp'))
+        or name.lower().endswith(('.pdb', '.lib', '.exp'))
+        or (name.lower().endswith('.exe') and name not in allowed_binary_exes)
         or (name.lower().endswith(('.ps1', '.cmd')) and name not in allowed_installer_scripts)
         or '/config/' in name
         or '/logs/' in name,

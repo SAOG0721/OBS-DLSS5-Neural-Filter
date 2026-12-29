@@ -13,6 +13,10 @@ int main() {
         check(!s.scaling && s.percent==100 && s.resolutionControl==1 && s.midtone==1 && s.chromaProtection==0,
               "New and legacy settings changed inference/color defaults");
         check(s.responseMs==80,"Legacy anti-flicker response default changed");
+        check(s.flow==0 && s.amdQuality==1 && s.nvQuality==2 && s.laminarQuality==2,
+              "Optical flow defaults changed");
+        check(!s.hdr && s.colorTransfer==ColorTransfer::SdrGamma && s.sdrWhiteNits==203.f && s.hdrPeakNits==1000.f,
+              "HDR defaults changed");
         s.pass[2].tone=1.5f; check(s.firstDirty(previous)==1,"Hidden pass invalidated active chain");
         s.passes=3; check(s.firstDirty(previous)==1,"Increasing passes did not start at suffix");
         previous=s; s.pass[1].structure=1.7f; check(s.firstDirty(previous)==1,"Wrong dirty suffix");
@@ -27,6 +31,17 @@ int main() {
         check(s.firstDirty(previous)==0 && s.resourceKey()!=previous.resourceKey(),"Model switch reused old-model NR");
         previous=s; s.processingMode=1;
         check(s.resourceKey()!=previous.resourceKey(),"Processing mode missing from structural settings");
+        previous=s; s.flow=3; s.laminarQuality=0;
+        check(s.resourceKey()!=previous.resourceKey(),"Laminar backend/quality missing from structural settings");
+        previous=s; s.laminarQuality=1;
+        check(s.resourceKey()!=previous.resourceKey(),"Laminar quality missing from structural settings");
+        previous=s; s.hdr=true; s.sanitize();
+        check(s.hdr && s.colorTransfer==ColorTransfer::LinearHdr && s.firstDirty(previous)==0 &&
+              s.resourceKey()!=previous.resourceKey(),"HDR enable did not promote transfer and structural key");
+        previous=s; s.sdrWhiteNits=300.f;
+        check(s.resourceKey()==previous.resourceKey() && s.outletKey()!=previous.outletKey() && s.firstDirty(previous)==0,
+              "SDR white nits change should refresh NR/outlet without resource rebuild");
+        s.hdr=false; s.colorTransfer=ColorTransfer::SdrGamma; s.sdrWhiteNits=203.f; s.hdrPeakNits=1000.f;
         s.mix=0; check(s.bypass(),"Mix zero was not bypass");
         s.mix=1; s.strength=0; check(s.bypass(),"Zero strength was not bypass");
         s.strength=1; s.view=2; check(!s.bypass(),"Split view bypassed NR");
@@ -34,10 +49,16 @@ int main() {
         s.sanitize(); check(s.strength==1 && s.af==4 && s.percent==25 && s.passes==1,"Config sanitization failed");
         s.midtone=std::numeric_limits<float>::infinity(); s.chromaProtection=std::numeric_limits<float>::quiet_NaN();
         s.targetFps=0; s.modelPreset=90; s.resolutionControl=90; s.processingMode=-1; s.updateInterval=90; s.residualTransfer=90;
+        s.amdQuality=2; s.flow=4; s.laminarQuality=9;
+        s.sdrWhiteNits=std::numeric_limits<float>::quiet_NaN(); s.hdrPeakNits=-5.f;
         s.sanitize();
         check(s.midtone==1 && s.chromaProtection==0 && s.targetFps==60 && s.modelPreset==2 &&
               s.resolutionControl==1 && s.processingMode==0 && s.updateInterval==4 && s.residualTransfer==1,
               "New settings sanitization failed");
+        check(s.amdQuality==1,"Legacy AMDOF HigherQuality (2) did not migrate to Quality (1)");
+        check(s.flow==4 && s.laminarQuality==2,"Laminar flow/quality sanitization failed");
+        check(s.sdrWhiteNits==203.f && s.hdrPeakNits>=s.sdrWhiteNits,"HDR nits sanitization failed");
+        s.flow=99; s.sanitize(); check(s.flow==4,"Flow upper clamp failed");
         s.flow=0; s.af=3; s.responseMs=10; s.sanitize();
         check(s.af==3 && s.responseMs==10,"NR flow off removed independent flow anti-flicker or legacy 10 ms response");
         s.responseMs=500; s.sanitize(); check(s.responseMs==500,"Legacy 500 ms response rejected");

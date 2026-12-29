@@ -167,7 +167,7 @@ int main(int argc,char** argv) {
     try {
         Fixture fixture;
         if (argc>2 && std::string(argv[1])=="--prepare-native") { nativePreparation(fixture,argv[2]); return 0; }
-        for (int method : {0,1,2}) for (int interval : {2,3,4}) {
+        for (int method : {0,1,2,3,4}) for (int interval : {2,3,4}) {
             GpuBackend backend(BackendTestMode::ControlledDelta,3000);
             Settings settings; settings.processingMode=1; settings.updateInterval=interval;
             settings.residualTransfer=method ? 1 : 0; settings.flow=method; settings.af=method ? 2 : 0;
@@ -180,6 +180,11 @@ int main(int argc,char** argv) {
                 float value=fixture.sample();
                 const auto after=backend.diagnostics();
                 require(after.evaluations==static_cast<unsigned>(frame/interval+1),"Full NR cadence differs from independent OBS cycles: "+after.report());
+                // P0 #1 regression: Alternating full-update cycles must execute at most 1 optical-flow
+                // dispatch per new frame (NEVER double FlowGpu / double pipeline).
+                if (method) require(after.flowDispatches<=before.flowDispatches+1,
+                    "P0 #1 regression: Alternating full-update ran double optical flow! before="+
+                    std::to_string(before.flowDispatches)+"; after="+std::to_string(after.flowDispatches)+"; "+after.report());
                 if (method==0 && frame%interval!=0) require(value>previous+.0005f,"Skipped NR held an old whole frame instead of current base");
                 const auto commits=after.temporalCommits;
                 for (int view=0;view<2;++view) {
@@ -200,9 +205,15 @@ int main(int argc,char** argv) {
                 }
                 previous=value; ++key.cycle; now+=16666667;
             }
-            require(backend.diagnostics().lightweightComposites>=12,"Intermediate inputs did not get lightweight compositions");
-            std::cout << "interval=" << interval << "; flow=" << method << "; full=" << backend.diagnostics().fullUpdates
-                      << "; light=" << backend.diagnostics().lightweightComposites << " passed\n";
+            const auto finalDiag=backend.diagnostics();
+            require(finalDiag.lightweightComposites>=12,"Intermediate inputs did not get lightweight compositions");
+            if (method) {
+                require(finalDiag.flowDispatches<=12,"P0 #1 regression: total flowDispatches exceeded frame count ("+
+                    std::to_string(finalDiag.flowDispatches)+" > 12)");
+                require(finalDiag.flowValid,"Alternating flow did not become valid for method="+std::to_string(method));
+            }
+            std::cout << "interval=" << interval << "; flow=" << method << "; full=" << finalDiag.fullUpdates
+                      << "; light=" << finalDiag.lightweightComposites << "; flowDispatches=" << finalDiag.flowDispatches << " passed\n";
         }
         // A target can change pixels within the full-update cycle, including
         // alongside an outlet edit. Its new epoch must use a freshly captured
@@ -293,7 +304,8 @@ int main(int argc,char** argv) {
         }
         require(Clock::now()-start<std::chrono::milliseconds(80),"OBS immediate context waited for pending full inference; totalMs="+
             std::to_string(std::chrono::duration<double,std::milli>(Clock::now()-start).count()));
-        require(last>first+.01f,"Current base froze while full inference was pending");
+        require(last>first+.01f,"Current base froze while full inference was pending; first="+
+            std::to_string(first)+"; last="+std::to_string(last)+"; "+realtime.diagnostics().report());
         require(realtime.diagnostics().fullUpdates==fullPending,"Private inference delay did not cover the light-queue test");
         realtime.setTestDelay(0); Sleep(110);
         std::cout << "Parallel current-base updates, immutable same-cycle output, no inference wait and alpha passed; firstReadbackMs="
@@ -339,6 +351,74 @@ int main(int argc,char** argv) {
         }
         require(adaptive.diagnostics().currentPercent==63 && adaptive.diagnostics().inference==inferenceExtent(fixture.extent,autoSettings),
             "Leaving adaptive resolution did not restore the saved manual scale");
+
+        // P0 #2 regression: Reducing passes (3 -> 1) must NOT permanently wipe Adaptive Resolution!
+        {
+            GpuBackend passDrop(BackendTestMode::ControlledDelta,3,BackendScheduling::CompletedFrames);
+            Settings ps; ps.scaling=true; ps.resolutionControl=0; ps.passes=3;
+            FrameKey pk{1,1,1,fixture.extent};
+            bool ready3=false;
+            for (int f=0;f<30;++f) {
+                ready3=passDrop.process(fixture.device.Get(),fixture.input.Get(),fixture.output.Get(),ps,pk,timeNow(),f==0) || ready3;
+                ++pk.cycle; Sleep(3);
+            }
+            require(ready3,"P0 #2 fixture did not initialize 3-pass adaptive backend");
+            ps.passes=1; // Reduce passes 3 -> 1 without rebuild
+            passDrop.setTestDelay(100);
+            const auto dropDeadline=Clock::now()+std::chrono::seconds(4);
+            bool adaptedAfterPassDrop=false;
+            while (Clock::now()<dropDeadline) {
+                require(passDrop.process(fixture.device.Get(),fixture.input.Get(),fixture.output.Get(),ps,pk,timeNow(),false),
+                    passDrop.diagnostics().report());
+                ++pk.cycle; Sleep(3);
+                if (passDrop.diagnostics().currentPercent<100) { adaptedAfterPassDrop=true; break; }
+            }
+            require(adaptedAfterPassDrop,"P0 #2 regression: reducing passes 3->1 permanently wiped Adaptive Resolution! "+
+                passDrop.diagnostics().report());
+            passDrop.setTestDelay(0);
+            std::cout << "P0 #2 regression (passes 3->1 preserves Adaptive Resolution -> "
+                      << passDrop.diagnostics().currentPercent << "%) passed\n";
+        }
+
+        // P0 #3 regression: Flow GPU timing (gpuFlowMs) is measured & included in scalable cost; HDR Adaptive works!
+        {
+            GpuBackend flowTiming(BackendTestMode::ControlledDelta,3000);
+            Settings fs; fs.flow=3; fs.laminarQuality=2; fs.af=2;
+            FrameKey fk{1,1,1,fixture.extent}; std::uint64_t fnow=4000000000;
+            for (int f=0;f<5;++f) {
+                fixture.upload(.1f+f*.01f);
+                require(flowTiming.process(fixture.device.Get(),fixture.input.Get(),fixture.output.Get(),fs,fk,fnow,f==0),
+                    flowTiming.diagnostics().report());
+                ++fk.cycle; fnow+=16666667;
+            }
+            const auto fd=flowTiming.diagnostics();
+            require(fd.gpuFlowMs>0.0 && fd.flowValid && fd.flow.starts_with("Laminar DIS++"),
+                "P0 #3 regression: Laminar gpuFlowMs was not measured: "+fd.report());
+            std::cout << "P0 #3 regression: Laminar DIS++ gpuFlowMs=" << fd.gpuFlowMs << " ms passed\n";
+
+            GpuBackend hdrAdaptive(BackendTestMode::ControlledDelta,3,BackendScheduling::CompletedFrames);
+            Settings hs; hs.hdr=true; hs.colorTransfer=ColorTransfer::LinearHdr; hs.sdrWhiteNits=203.f; hs.hdrPeakNits=1000.f;
+            hs.scaling=true; hs.resolutionControl=0;
+            FrameKey hk{1,1,1,fixture.extent};
+            bool hdrReady=false;
+            for (int f=0;f<30;++f) {
+                hdrReady=hdrAdaptive.process(fixture.device.Get(),fixture.input.Get(),fixture.output.Get(),hs,hk,timeNow(),f==0) || hdrReady;
+                ++hk.cycle; Sleep(3);
+            }
+            require(hdrReady && hdrAdaptive.diagnostics().hdr,"HDR Adaptive backend did not initialize");
+            hdrAdaptive.setTestDelay(100);
+            const auto hdrDeadline=Clock::now()+std::chrono::seconds(4);
+            bool hdrLowered=false;
+            while (Clock::now()<hdrDeadline) {
+                require(hdrAdaptive.process(fixture.device.Get(),fixture.input.Get(),fixture.output.Get(),hs,hk,timeNow(),false),
+                    hdrAdaptive.diagnostics().report());
+                ++hk.cycle; Sleep(3);
+                if (hdrAdaptive.diagnostics().currentPercent<100) { hdrLowered=true; break; }
+            }
+            require(hdrLowered,"HDR Adaptive Resolution did not lower tier under overload: "+hdrAdaptive.diagnostics().report());
+            hdrAdaptive.setTestDelay(0);
+            std::cout << "HDR Scheme B Adaptive Resolution (-> " << hdrAdaptive.diagnostics().currentPercent << "%) passed\n";
+        }
         std::cout << "Source-epoch recapture, rapid pair publication, warmed adaptive switch and manual restoration passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

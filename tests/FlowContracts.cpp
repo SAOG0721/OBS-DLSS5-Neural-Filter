@@ -27,16 +27,18 @@ int main(int argc,char** argv) {
     try {
         const int method=argc>1 ? std::stoi(argv[1]) : 1;
         std::cout.setf(std::ios::unitbuf);
-        const int quality=argc>2 ? std::stoi(argv[2]) : (method==1 ? 1 : 2);
+        const int defaultQuality=(method==1) ? 1 : 2;
+        const int quality=argc>2 ? std::stoi(argv[2]) : defaultQuality;
         const Extent extent{512,288};
         ComPtr<IDXGIFactory1> factory; require(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))),"Create DXGI factory");
         ComPtr<IDXGIAdapter1> adapter;
         for (unsigned i=0;factory->EnumAdapters1(i,&adapter)!=DXGI_ERROR_NOT_FOUND;++i) {
             DXGI_ADAPTER_DESC1 d{}; adapter->GetDesc1(&d);
-            if (d.VendorId==0x10de && !(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)) break;
+            const bool hardware=!(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
+            if (method==2 ? (d.VendorId==0x10de && hardware) : (hardware && (d.VendorId==0x10de || d.VendorId==0x1002 || d.VendorId==0x8086))) break;
             adapter.Reset();
         }
-        require(adapter!=nullptr,"NVIDIA native flow test GPU unavailable");
+        require(adapter!=nullptr,"Hardware flow test GPU unavailable");
         ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context;
         require(SUCCEEDED(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)),"Create flow-test D3D11 device");
@@ -55,7 +57,7 @@ int main(int argc,char** argv) {
             }
             context->UpdateSubresource(input.Get(),0,nullptr,pixels.data(),extent.width*8,0);
         };
-        Settings settings; settings.flow=method; settings.amdQuality=quality; settings.nvQuality=quality; settings.af=2;
+        Settings settings; settings.flow=method; settings.amdQuality=quality; settings.nvQuality=quality; settings.laminarQuality=quality; settings.af=2;
         // This checks vector content, not the realtime submission budget.
         // A concurrent game can delay the tiny duplicate-input comparison.
         GpuBackend backend(BackendTestMode::ControlledDelta,3000);
@@ -64,7 +66,8 @@ int main(int argc,char** argv) {
         require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,true),backend.diagnostics().error);
         backend.inspectMotion();
         auto initial=backend.diagnostics();
-        require(initial.flow.starts_with(method==1 ? "AMDOF" : "NVOF"),"Selected flow fell back: "+initial.flow);
+        const char* expectedPrefix=method==1 ? "AMDOF" : method==2 ? "NVOF" : method==3 ? "Laminar DIS++" : "Laminar CPM-LK";
+        require(initial.flow.starts_with(expectedPrefix),"Selected flow fell back: "+initial.flow);
         upload(8,0); now+=16666667; key.cycle++;
         require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),backend.diagnostics().error);
         const auto horizontal=backend.inspectMotion();
@@ -90,17 +93,18 @@ int main(int argc,char** argv) {
         require(repeated,"Repeat flow input failed: "+backend.diagnostics().report());
         require(backend.diagnostics().evaluations==evaluations,"Repeat flow input advanced NR");
         backend.inspectMotion();
-        if (method==1) {
-            settings.amdQuality=1-quality;
+        if (method==1 || method==3 || method==4) {
+            if (method==1) settings.amdQuality=1-quality;
+            else settings.laminarQuality=(quality+1)%3;
             require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"Same-frame flow reconfiguration failed");
             backend.inspectMotion();
             key.cycle++; now+=16666667;
-            require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"New AMD reference failed");
-            require(!backend.diagnostics().flowValid,"Fresh AMD context exposed motion before its reference frame");
+            require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"New flow reference failed");
+            require(!backend.diagnostics().flowValid,"Fresh flow context exposed motion before its reference frame");
             backend.inspectMotion();
             key.cycle++; now+=16666667;
-            require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"AMD motion after reference failed");
-            require(backend.diagnostics().flowValid,"AMD motion did not become valid after reference");
+            require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"Flow motion after reference failed");
+            require(backend.diagnostics().flowValid,"Flow motion did not become valid after reference");
             backend.inspectMotion();
         }
         std::cout << "Flow directions, pixel units, GPU-only densification and duplicate frame checks passed\n";

@@ -1,3 +1,47 @@
+# DLSS5 Neural Filter v0.4.0
+
+## 中文
+
+本版同步 **Magpie Experimental v0.7.0–v0.7.2** 核心管线升级与 **Project Laminar v0.5.0** 跨厂商光流引擎，引入原生 HDR（方案 B）支持与可选 AMD RDNA3/4 预览运行库，并修复 3 项关键 P0 性能与自适应分辨率缺陷：
+
+- **Project Laminar v0.5.0 跨厂商光流（DIS++ & CPM-LK）**：
+  - 静态集成 [Project Laminar v0.5.0](https://github.com/SAOG0721/Laminar)（MPL-2.0，纯 D3D11 SM 5.0 计算着色器，零额外运行库 DLL），在 **性能与抗闪烁 → NR 光流** 中新增 `Laminar DIS++` 与 `Laminar CPM-LK` 选项，提供 `性能 / 平衡 / 质量` 三档画质；在独立私有 D3D11.4 设备上通过共享 NT 句柄与 Fence 零拷贝接入 D3D12。
+  - 移除已废弃的 AMDOF `HigherQuality` 档位，旧场景 JSON 中的 `amd_quality = 2` 自动向后兼容迁移至 `1`（质量）。
+- **原生 HDR（方案 B）完整支持**：
+  - 解除 OBS HDR 来源与 HDR 画布的硬直通限制，支持 `GS_CS_709_SCRGB` 与 `GS_CS_709_EXTENDED`；基于 OBS SDR 白点（`obs_get_video_sdr_white_level`）构建对数 sRGB 代理输入，在线性 FP16 空间执行 Oklab 残差保护与防振铃最小/最大钳位 Catmull-Rom 缩放，同步 HDR 归一化光流/时域引导，并开放 HDR 自适应分辨率。
+- **AMD RDNA3 / RDNA4 预览运行库支持（`dlssnr-amd`）**：
+  - 移植 Magpie 0.7.2 外部零权重 MIT AMD 预览运行库接入：NVIDIA 显卡（`0x10DE`）完全零加载影响；受支持的 AMD 显卡首次运行前自动从 `nvngx_dlssnr.dll` 原子提取 `CC_SMALL_FP8.bin` 至 `%LOCALAPPDATA%\Dlss5NeuralFilter\dlssnr-amd\models\`，并对导出 vtable hook 符号的 `dlssnr_core.dll` 强制执行 `GET_MODULE_HANDLE_EX_FLAG_PIN` 防止卸载/切分辨率崩溃。
+  - 打包与一键安装/卸载工具链（`Prepare-Distribution.py`、`Package-Verified.py`、`Manage-Install.ps1`）全面支持可选 `dlssnr-amd` 目录的安装、校验与无残留卸载，源码包继续严禁任何 `.dll`/`.exe` 二进制。
+- **Magpie 0.7.0–0.7.2 着色器与管线加速**：
+  - 编译期通过 `fxc.exe` 预编译 `neural.hlsl` 与 Laminar 全部着色器，消除 OBS 启动时的同步编译停顿。
+  - 引入 10×10 LDS 共享内存分块、中心像素早退、`MapLab` 12 步色域求解、中性 Lab 旁路、257 项 Lanczos2 LUT、关闭抗闪烁时跳过冗余全分辨率 `Temporal` 通道、多层 NR 中间层私有 D3D12 纹理、Issue #85 RTV 清零防护，并削减 OBS 图形线程每帧 `Diagnostics` 字符串深拷贝。
+- **3 项关键 P0 缺陷修复**：
+  - **P0 #1**：修复隔帧模式完整更新周期执行双重全管线与双重光流上下文的开销冗余，改为单管线与单 `FlowGpu` 共享复用。
+  - **P0 #2**：修复在线降低 NR 层数（如 `3 → 1`）导致 `structuralEdit` 每帧误触发、永久清空自适应分辨率采样的问题。
+  - **P0 #3**：修复自适应分辨率将光流与隔帧可缩放 GPU 开销误记为固定耗时的问题，并引入帧间隔抖动保护。
+
+## English
+
+This release syncs the core **Magpie Experimental v0.7.0–v0.7.2** pipeline upgrades and **Project Laminar v0.5.0** cross-vendor optical flow, adds Native HDR (Scheme B) and optional AMD RDNA3/4 preview runtime support, and fixes 3 critical P0 performance and adaptive-resolution bugs:
+
+- **Project Laminar v0.5.0 Optical Flow (`DIS++` & `CPM-LK`)**:
+  - Statically integrates [Project Laminar v0.5.0](https://github.com/SAOG0721/Laminar) (MPL-2.0, pure D3D11 SM 5.0 compute shaders, zero extra runtime DLLs) into **Performance & anti-flicker → NR optical flow** with `Laminar DIS++`, `Laminar CPM-LK`, and `Performance / Balanced / Quality` presets, running on a dedicated private D3D11.4 device with zero-copy shared NT handles and fence sync to D3D12.
+  - Removes the deprecated AMDOF `HigherQuality` tier and automatically migrates legacy scene JSON `amd_quality = 2` to `1` (`Quality`).
+- **Native HDR ("Scheme B") Support**:
+  - Lifts the hard HDR bypass for OBS HDR sources and canvases (`GS_CS_709_SCRGB` and `GS_CS_709_EXTENDED`), querying OBS SDR white/peak levels to encode a log-sRGB `[0, 1]` proxy for NGX, run white-normalized linear FP16 Oklab residual controls, upsample reduced-resolution proxy deltas with min/max-clamped Catmull-Rom, normalize HDR temporal/optical-flow guides, and enable Adaptive Resolution in HDR.
+- **AMD RDNA3 / RDNA4 Preview Runtime (`dlssnr-amd`)**:
+  - Ports the Magpie 0.7.2 zero-weight MIT AMD preview runtime integration: zero load on NVIDIA GPUs (`0x10DE`), atomic first-run `CC_SMALL_FP8.bin` extraction from `nvngx_dlssnr.dll` into `%LOCALAPPDATA%\Dlss5NeuralFilter\dlssnr-amd\models\`, and mandatory `GET_MODULE_HANDLE_EX_FLAG_PIN` when vtable-hooking symbols are exported so stop/resize never crashes.
+  - Packaging and one-click installer/uninstaller scripts (`Prepare-Distribution.py`, `Package-Verified.py`, `Manage-Install.ps1`) support optional `dlssnr-amd` staging, verification, and clean uninstall while keeping `-source.zip` strictly free of `.dll`/`.exe` binaries.
+- **Magpie 0.7.0–0.7.2 Shader & Pipeline Speedups**:
+  - Precompiles `neural.hlsl` and Laminar shaders at build time via `fxc.exe`, removing the synchronous startup compile stall during `obs_module_load()`.
+  - Adds 10×10 LDS shared-memory tiling, center-pixel early-out, 12-iteration `MapLab` gamut mapping, neutral-Lab bypass, 257-entry Lanczos2 LUT, skipping full-res `Temporal` when anti-flicker is off, private D3D12 multi-pass intermediates, Issue #85 RTV clears, and eliminates per-frame `Diagnostics` string deep copies on the OBS render thread.
+- **3 Critical P0 Bug Fixes**:
+  - **P0 #1**: Eliminates double full-frame pipeline and duplicate `FlowGpu` execution on alternating-mode full-update cycles.
+  - **P0 #2**: Fixes pass-count reduction (e.g. `3 → 1`) permanently wiping Adaptive Resolution measurements on every frame.
+  - **P0 #3**: Fixes Adaptive Resolution misclassifying optical-flow and alternating scalable GPU cost as fixed overhead, and adds frame-interval jitter guarding.
+
+---
+
 # DLSS5 Neural Filter v0.2.2
 
 ## 中文

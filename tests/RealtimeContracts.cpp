@@ -119,6 +119,10 @@ int main() {
             "Changing outlet values discarded pixel validation and starved composition: "+afterDrag.report());
         require(afterDrag.evaluations==beforeDrag.evaluations && afterDrag.temporalCommits==beforeDrag.temporalCommits,
             "Same-key outlet drag advanced NR or temporal observations");
+        const auto fast=backend.fastStatus();
+        require(fast.completedFrames==afterDrag.completedFrames && fast.currentPercent==afterDrag.currentPercent &&
+            fast.outputAvailable==afterDrag.outputAvailable && fast.hasError==!afterDrag.error.empty(),
+            "FastStatus diverged from Diagnostics");
         std::cout << "Realtime completed-result display, two-view consistency, bounded busy handling, AF retention, recovery, alpha and same-cycle pixel invalidation passed\n"
                   << backend.diagnostics().report() << '\n';
         return 0;

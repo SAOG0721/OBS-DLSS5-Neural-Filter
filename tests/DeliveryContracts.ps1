@@ -34,4 +34,7 @@ if ($restored.State -ne 'Restored' -or (Get-FileHash -LiteralPath $oldPlugin -Al
 if (!(Test-Path -LiteralPath $sentinel) -or (Get-ChildItem -LiteralPath $target -Recurse -File).Count -ne 3) {
     throw 'Rollback removed destination-only files or left added package files'
 }
+if (Test-Path -LiteralPath (Join-Path $target 'obs-plugins\64bit\runtime\dlssnr-amd')) {
+    throw 'Rollback left AMD preview runtime directory behind'
+}
 [pscustomobject]@{State='Passed'; PowerShell=$PSVersionTable.PSVersion.ToString(); Fixture=$fixture; Receipt=$result.Receipt}

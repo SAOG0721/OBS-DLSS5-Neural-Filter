@@ -85,6 +85,56 @@ int main() {
             require(backend.process(device.Get(),input.Get(),output.Get(),settings,key,now,false),"Zero frequency control failed");
             require(sample()==XMConvertHalfToFloat(source[(extent.height/2*extent.width+extent.width/2)*4]),"Zero frequency gains left a correction");
         }
+        // Verify AF=0 reduced-res skips Temporal pass & stable/previousDelta VRAM allocation.
+        {
+            GpuBackend afOff(BackendTestMode::ControlledDelta,3000), afOn(BackendTestMode::ControlledDelta,3000);
+            Settings s; s.scaling=true; s.percent=50; s.af=0;
+            FrameKey k{1,0,1,extent}; std::uint64_t t=2000000000;
+            require(afOff.process(device.Get(),input.Get(),output.Get(),s,k,t,true),afOff.diagnostics().error);
+            s.af=1;
+            require(afOn.process(device.Get(),input.Get(),output.Get(),s,k,t,true),afOn.diagnostics().error);
+            require(afOff.diagnostics().allocatedBytes<afOn.diagnostics().allocatedBytes,
+                "AF=0 reduced-res did not skip Temporal texture allocation");
+            std::cout << "AF=0 reduced-res VRAM savings verified: afOff=" << afOff.diagnostics().allocatedBytes
+                      << " < afOn=" << afOn.diagnostics().allocatedBytes << '\n';
+        }
+        // Verify HDR Scheme B Temporal AF with Laminar DIS++ preserves > 1.0 scRGB & reduces variance.
+        {
+            std::vector<unsigned short> hdrSrc(static_cast<size_t>(extent.width)*extent.height*4);
+            for (size_t i=0;i<hdrSrc.size();i+=4) {
+                hdrSrc[i]=XMConvertFloatToHalf(4.0f); hdrSrc[i+1]=XMConvertFloatToHalf(3.5f);
+                hdrSrc[i+2]=XMConvertFloatToHalf(2.5f); hdrSrc[i+3]=XMConvertFloatToHalf(1.0f);
+            }
+            D3D11_TEXTURE2D_DESC hd{}; hd.Width=extent.width; hd.Height=extent.height; hd.ArraySize=1; hd.MipLevels=1;
+            hd.SampleDesc.Count=1; hd.Format=DXGI_FORMAT_R16G16B16A16_FLOAT; hd.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            D3D11_SUBRESOURCE_DATA hdata{hdrSrc.data(),extent.width*8,0};
+            ComPtr<ID3D11Texture2D> hdrInput;
+            require(SUCCEEDED(device->CreateTexture2D(&hd,&hdata,&hdrInput)),"Create HDR temporal input");
+            GpuBackend hdrNoAf(BackendTestMode::ControlledDelta,3000), hdrAf(BackendTestMode::ControlledDelta,3000);
+            Settings hs; hs.hdr=true; hs.colorTransfer=ColorTransfer::LinearHdr; hs.sdrWhiteNits=203.f; hs.hdrPeakNits=1000.f;
+            hs.flow=3; hs.af=0;
+            FrameKey hk{1,0,1,extent}; std::uint64_t ht=3000000000;
+            std::vector<float> v0,v2;
+            for (int f=0;f<30;++f) {
+                require(hdrNoAf.process(device.Get(),hdrInput.Get(),output.Get(),hs,hk,ht,f==0),hdrNoAf.diagnostics().error);
+                const float val=sample(); require(val>3.9f && std::isfinite(val),"HDR temporal baseline clamped > 1.0");
+                if (f>=10) v0.push_back(val);
+                ++hk.cycle; ht+=16666667;
+            }
+            hs.af=2; hk={1,0,1,extent}; ht=3000000000;
+            for (int f=0;f<30;++f) {
+                require(hdrAf.process(device.Get(),hdrInput.Get(),output.Get(),hs,hk,ht,f==0),hdrAf.diagnostics().error);
+                const float val=sample(); require(val>3.9f && std::isfinite(val),"HDR AF=2 clamped > 1.0");
+                if (f>=10) v2.push_back(val);
+                ++hk.cycle; ht+=16666667;
+            }
+            auto var=[](const std::vector<float>& vals) {
+                double m=0,v=0; for (auto x:vals) m+=x/vals.size();
+                for (auto x:vals) v+=(x-m)*(x-m)/vals.size(); return v;
+            };
+            require(var(v2)<var(v0)*.8,"HDR AF=2 with Laminar DIS++ failed to reduce highlight variance");
+            std::cout << "HDR Temporal AF=2 + Laminar DIS++ passed: varAf=" << var(v2) << " < varBase=" << var(v0) << '\n';
+        }
         std::cout << "Five AF modes, variance, AF-only flow, duplicate commit, long-gap reset and frequency-zero contracts passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

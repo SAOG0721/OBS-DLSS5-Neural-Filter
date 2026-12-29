@@ -17,8 +17,12 @@ struct NgxSession {
     // when feature handles and runtime selections belong to different sessions.
     std::timed_mutex& execution;
     std::string identity;
+    bool externalRuntime = false;
+    static bool isNvidiaAdapter(IDXGIAdapter1* adapter) noexcept;
+    static bool isAmdAdapter(IDXGIAdapter1* adapter) noexcept;
     static std::shared_ptr<NgxSession> acquire(IDXGIAdapter1* adapter, const std::string& runtime);
     ~NgxSession();
+    bool isExternalRuntime() const noexcept { return externalRuntime; }
     void create(ID3D12GraphicsCommandList* list, Extent e, NVSDK_NGX_Parameter** parameters,
                 NVSDK_NGX_Handle** handle, int modelPreset = 1);
     void evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters,

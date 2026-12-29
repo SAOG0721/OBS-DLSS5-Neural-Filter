@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -47,6 +48,20 @@ float ObsApi::videoTargetFps(const obs_source_t* owner) const {
     if (obs_get_video_info && obs_get_video_info(&info) && info.fps_num && info.fps_den)
         return static_cast<float>(info.fps_num)/info.fps_den;
     return 60;
+}
+float ObsApi::videoSdrWhiteLevel() const {
+    if (obs_get_video_sdr_white_level) {
+        const float value=obs_get_video_sdr_white_level();
+        if (std::isfinite(value) && value>1.f) return value;
+    }
+    return 300.f;
+}
+float ObsApi::videoHdrNominalPeakLevel() const {
+    if (obs_get_video_hdr_nominal_peak_level) {
+        const float value=obs_get_video_hdr_nominal_peak_level();
+        if (std::isfinite(value) && value>1.f) return value;
+    }
+    return 1000.f;
 }
 std::string dataDirectory() {
     if (module && api.obs_get_module_data_path) return api.obs_get_module_data_path(module);

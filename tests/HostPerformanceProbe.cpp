@@ -323,7 +323,8 @@ int main(int argc,char** argv) {
         restore();
         for (const auto& option : {std::pair{"passes",2},std::pair{"passes",3},std::pair{"passes",1},
                                   std::pair{"model_preset",0},std::pair{"model_preset",2},std::pair{"model_preset",1},
-                                  std::pair{"flow",1},std::pair{"flow",2},std::pair{"flow",0}}) {
+                                  std::pair{"flow",1},std::pair{"flow",2},std::pair{"flow",3},std::pair{"flow",4},
+                                  std::pair{"laminar_quality",0},std::pair{"laminar_quality",2},std::pair{"flow",0}}) {
             phase(std::string(std::string(option.first)=="passes" ? "warm_switch_" : "switch_")+option.first+'_'+std::to_string(option.second),30,[&](int i) {
                 if (i) return false;
                 p_obs_data_set_int(settings,option.first,option.second); return true;
@@ -335,17 +336,19 @@ int main(int argc,char** argv) {
         std::ofstream propertyReport(output/"properties.json");
         propertyReport << "{\"scope\":\"libobs property creation/application and callback costs; true modified results request full Qt form reconstruction in OBS\",\"controls\":[";
         bool firstProperty=true;
-        for (const char* key : {"mix","midtone","p1_tone","passes","edit_pass","model_preset","percent","flow","af","ui_page","view","debug"}) {
+        for (const char* key : {"mix","midtone","p1_tone","passes","edit_pass","model_preset","percent","flow","laminar_quality","af","ui_page","view","debug"}) {
             Distribution modified; int refreshRequests=0;
             const auto started=Clock::now(); auto* props=p_obs_source_properties(filter); getProperties.add(elapsed(started));
             auto* ui=p_obs_data_create_from_json(defaultsJson.c_str()); require(ui!=nullptr,"Clone property settings");
             p_obs_data_set_int(ui,"ui_page",4); p_obs_data_set_int(ui,"passes",3); p_obs_data_set_int(ui,"debug",1);
+            p_obs_data_set_int(ui,"flow",3); p_obs_data_set_int(ui,"laminar_quality",2);
             const std::string original=p_obs_data_get_json(ui);
             for (int i=0;i<30;++i) {
                 auto begin=Clock::now(); p_obs_properties_apply_settings(props,ui); applyProperties.add(elapsed(begin));
                 auto* property=p_obs_properties_get(props,key); require(property!=nullptr,std::string("Missing property: ")+key);
                 begin=Clock::now(); refreshRequests+=p_obs_property_modified(property,ui); modified.add(elapsed(begin));
             }
+            require(refreshRequests==0,std::string("Unchanged property requested full form rebuild: ")+key);
             require(std::string(p_obs_data_get_json(ui))==original,"Property callbacks rewrote settings");
             p_obs_data_release(ui); p_obs_properties_destroy(props);
             if (!firstProperty) propertyReport << ',';

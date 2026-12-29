@@ -8,6 +8,11 @@
 #include <tuple>
 
 namespace neural {
+enum class ColorTransfer : std::uint8_t {
+    SdrGamma = 0,  // Gamma-encoded sRGB / Rec.709 [0, 1] (SDR proxy / SDR canvas)
+    LinearHdr = 1, // Linear scRGB FP16 HDR (1.0 == 80 nits, OBS GS_CS_709_EXTENDED)
+    PqHdr10 = 2,   // ST.2084 PQ HDR10 [0, 1]
+};
 struct PassSettings {
     int style = 0;
     float intensity = 1, tone = 1, structure = 1, skin = 0;
@@ -21,11 +26,18 @@ struct Settings {
     float mix = 1, strength = 1, chroma = 1, lightness = 1, darken = 1, brighten = 1;
     float midtone = 1, chromaProtection = 0;
     float hue = 0, darkProtect = 0, brightProtect = 0, compression = 0, low = 1, high = 1;
-    bool advanced = false, scaling = false;
-    int percent = 100, flow = 0, amdQuality = 1, nvQuality = 2, af = 0;
+    bool advanced = false, scaling = false; // advanced retained for legacy scene JSON compatibility
+    // flow: 0=Off, 1=AMDOF, 2=NVOF, 3=Laminar DIS++, 4=Laminar CPM-LK
+    // amdQuality: 0=Performance, 1=Quality (legacy 2=HigherQuality migrates to 1)
+    // laminarQuality: 0=Performance, 1=Balanced, 2=Quality
+    int percent = 100, flow = 0, amdQuality = 1, nvQuality = 2, laminarQuality = 2, af = 0;
     int modelPreset = 1, resolutionControl = 1, processingMode = 0, updateInterval = 2, residualTransfer = 0;
     // Supplied by the OBS render context; never persisted as a source setting.
     float targetFps = 60;
+    bool hdr = false;
+    ColorTransfer colorTransfer = ColorTransfer::SdrGamma;
+    float sdrWhiteNits = 203.f;
+    float hdrPeakNits = 1000.f;
     float afStrength = 1, responseMs = 80;
     std::string runtime;
     bool operator==(const Settings&) const = default;
@@ -40,9 +52,17 @@ struct Settings {
         updateInterval = std::clamp(updateInterval, 2, 4);
         residualTransfer = std::clamp(residualTransfer, 0, 1);
         if (!std::isfinite(targetFps) || targetFps <= 0) targetFps = 60;
+        const int transferRaw = std::clamp(static_cast<int>(colorTransfer), 0, 2);
+        colorTransfer = static_cast<ColorTransfer>(transferRaw);
+        if (hdr && colorTransfer == ColorTransfer::SdrGamma) colorTransfer = ColorTransfer::LinearHdr;
+        else if (colorTransfer != ColorTransfer::SdrGamma) hdr = true;
+        sdrWhiteNits = std::isfinite(sdrWhiteNits) ? std::clamp(sdrWhiteNits, 80.f, 1000.f) : 203.f;
+        hdrPeakNits = std::isfinite(hdrPeakNits) ? std::clamp(hdrPeakNits, std::max(sdrWhiteNits, 80.f), 10000.f) : 1000.f;
         view = std::clamp(view, 0, 3); debug = std::clamp(debug, 0, 7);
-        percent = std::clamp(percent, 25, 100); flow = std::clamp(flow, 0, 2);
-        amdQuality = std::clamp(amdQuality, 0, 1); nvQuality = std::clamp(nvQuality, 1, 5);
+        percent = std::clamp(percent, 25, 100); flow = std::clamp(flow, 0, 4);
+        amdQuality = std::clamp(amdQuality, 0, 1); // Migrates legacy HigherQuality (2) -> Quality (1).
+        nvQuality = std::clamp(nvQuality, 1, 5);
+        laminarQuality = std::clamp(laminarQuality, 0, 2);
         af = std::clamp(af, 0, 4);
         for (auto& p : pass) {
             p.style = std::clamp(p.style, 0, 2);
@@ -61,14 +81,17 @@ struct Settings {
     bool adaptiveResolution() const noexcept { return scaling && resolutionControl == 0; }
     auto resourceKey() const {
         return std::tie(modelPreset, scaling, resolutionControl, percent, processingMode, updateInterval,
-                        residualTransfer, flow, amdQuality, nvQuality, runtime);
+                        residualTransfer, flow, amdQuality, nvQuality, laminarQuality, hdr, colorTransfer, runtime);
     }
     auto outletKey() const {
         return std::tie(mix, strength, chroma, lightness, darken, brighten, midtone, chromaProtection, hue, darkProtect,
-                        brightProtect, compression, low, high, view, debug, af, afStrength, responseMs);
+                        brightProtect, compression, low, high, view, debug, af, afStrength, responseMs,
+                        sdrWhiteNits, hdrPeakNits);
     }
     int firstDirty(const Settings& previous) const noexcept {
-        if (modelPreset != previous.modelPreset) return 0;
+        if (modelPreset != previous.modelPreset || hdr != previous.hdr ||
+            colorTransfer != previous.colorTransfer ||
+            sdrWhiteNits != previous.sdrWhiteNits || hdrPeakNits != previous.hdrPeakNits) return 0;
         int first = std::min(passes, previous.passes);
         for (int i = 0; i < first; ++i) if (pass[i] != previous.pass[i]) return i;
         return first;

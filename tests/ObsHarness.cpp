@@ -80,7 +80,7 @@ int main(int argc,char** argv) {
         B(obs_data_create) B(obs_data_release) B(obs_data_set_string) B(obs_data_set_double) B(obs_data_set_int) B(obs_data_set_bool)
         B(obs_data_get_int) B(obs_data_get_double) B(obs_data_get_bool) B(obs_data_get_string) B(obs_data_get_json) B(obs_data_create_from_json)
         B(obs_properties_destroy) B(obs_properties_get) B(obs_properties_apply_settings) B(obs_property_modified) B(obs_property_button_clicked)
-        B(obs_property_description) B(obs_property_long_description) B(obs_property_visible)
+        B(obs_property_description) B(obs_property_long_description) B(obs_property_visible) B(obs_property_list_item_count)
         B(obs_reset_audio) B(obs_get_video) B(obs_get_audio) B(obs_set_output_source)
         B(obs_video_encoder_create) B(obs_audio_encoder_create) B(obs_encoder_release)
         B(obs_encoder_set_video) B(obs_encoder_set_audio)
@@ -101,6 +101,8 @@ int main(int argc,char** argv) {
         info.gpu_conversion=record || monitor || steady; info.colorspace=VIDEO_CS_709;
         info.range=record ? VIDEO_RANGE_PARTIAL : VIDEO_RANGE_FULL;
         require(p_obs_reset_video(&info)==OBS_VIDEO_SUCCESS,"OBS video initialization failed");
+        if (auto p_obs_set_video_levels=reinterpret_cast<decltype(&::obs_set_video_levels)>(GetProcAddress(dll,"obs_set_video_levels")))
+            p_obs_set_video_levels(300.f,1000.f);
         auto module=[&](const std::filesystem::path& file,const std::filesystem::path& data) {
             obs_module_t* m=nullptr;
             require(p_obs_open_module(&m,file.string().c_str(),data.string().c_str())==MODULE_SUCCESS,"OBS open module failed: "+file.string());
@@ -145,10 +147,10 @@ int main(int argc,char** argv) {
         p_obs_data_set_string(settings,"runtime",runtimeSelection.c_str());
         auto* filter=p_obs_source_create("dlss5_neural_filter","DLSS5 Neural Filter",settings,nullptr);
         require(filter!=nullptr,"Create production source filter"); p_obs_source_filter_add(image,filter);
-        const std::array<const char*,12> persistentInts{"schemaVersion","model_preset","resolution_control","processing_mode",
-            "update_interval","residual_transfer","percent","flow","amd_quality","nv_quality","af","p2_style"};
+        const std::array<const char*,13> persistentInts{"schemaVersion","model_preset","resolution_control","processing_mode",
+            "update_interval","residual_transfer","percent","flow","amd_quality","nv_quality","laminar_quality","af","p2_style"};
         const std::array<const char*,3> persistentFloats{"midtone","chroma_protection","response_ms"};
-        std::array<long long,12> expectedInts{}; std::array<double,3> expectedFloats{};
+        std::array<long long,13> expectedInts{}; std::array<double,3> expectedFloats{};
         auto* initialSettings=p_obs_source_get_settings(filter);
         for (size_t i=0;i<persistentInts.size();++i) expectedInts[i]=p_obs_data_get_int(initialSettings,persistentInts[i]);
         for (size_t i=0;i<persistentFloats.size();++i) expectedFloats[i]=p_obs_data_get_double(initialSettings,persistentFloats[i]);
@@ -586,9 +588,65 @@ int main(int argc,char** argv) {
         visible("current_percent",expectedScaling && expectedInts[2]==0);
         visible("flow",true);
         visible("amd_quality",expectedInts[7]==1); visible("nv_quality",expectedInts[7]==2);
+        visible("laminar_quality",expectedInts[7]==3 || expectedInts[7]==4);
         visible("af",true);
-        visible("af_strength",expectedInts[10]!=0); visible("response_ms",expectedInts[10]!=0);
-        visible("af_flow_note",expectedInts[7]==0 && expectedInts[10]>=2);
+        visible("af_strength",expectedInts[11]!=0); visible("response_ms",expectedInts[11]!=0);
+        visible("af_flow_note",expectedInts[7]==0 && expectedInts[11]>=2);
+
+        // Verify AMDOF has no HigherQuality option (only Performance/Quality) and Laminar controls/visibility + 0 unchanged rebuilds.
+        auto* flowProp=p_obs_properties_get(properties,"flow");
+        auto* amdProp=p_obs_properties_get(properties,"amd_quality");
+        auto* laminarProp=p_obs_properties_get(properties,"laminar_quality");
+        require(flowProp && p_obs_property_list_item_count(flowProp)==5,"Flow dropdown must expose 5 entries (Off, AMDOF, NVOF, Laminar DIS++, Laminar CPM-LK)");
+        require(amdProp && p_obs_property_list_item_count(amdProp)==2,"AMDOF quality dropdown must expose only Performance and Quality (HigherQuality removed)");
+        require(laminarProp && p_obs_property_list_item_count(laminarProp)==3,"Laminar quality dropdown must expose Performance, Balanced, Quality");
+        for (int fMode : {0,1,2,3,4}) {
+            p_obs_data_set_int(uiSettings,"flow",fMode);
+            p_obs_properties_apply_settings(properties,uiSettings);
+            visible("amd_quality",fMode==1);
+            visible("nv_quality",fMode==2);
+            visible("laminar_quality",fMode==3 || fMode==4);
+            require(!p_obs_property_modified(flowProp,uiSettings),"Unchanged flow mode requested a full form rebuild");
+            require(!p_obs_property_modified(laminarProp,uiSettings),"Unchanged laminar quality requested a full form rebuild");
+        }
+        // Switching between Laminar DIS++ (3) and Laminar CPM-LK (4) keeps identical visibility -> 0 form rebuilds.
+        p_obs_data_set_int(uiSettings,"flow",3);
+        p_obs_properties_apply_settings(properties,uiSettings);
+        p_obs_data_set_int(uiSettings,"flow",4);
+        require(!p_obs_property_modified(flowProp,uiSettings),"Switching Laminar DIS++ to CPM-LK triggered an unnecessary form rebuild");
+
+        // Legacy scene JSON migration contract: amd_quality=2 (removed HigherQuality) accepted and migrated cleanly without error.
+        {
+            auto* legacyJson=p_obs_data_create_from_json("{\"flow\":1,\"amd_quality\":2,\"laminar_quality\":2}");
+            require(legacyJson!=nullptr,"Create legacy amd_quality=2 JSON");
+            p_obs_data_set_string(legacyJson,"runtime",runtimeSelection.c_str());
+            auto* legacyFilter=p_obs_source_create("dlss5_neural_filter","legacy amd_quality migration",legacyJson,nullptr);
+            require(legacyFilter!=nullptr,"Filter creation failed for legacy amd_quality=2 JSON");
+            p_obs_source_release(legacyFilter);
+            p_obs_data_release(legacyJson);
+        }
+
+        // Native HDR Scheme B host-path contract: HDR canvas color spaces (scRGB / Rec.709 Extended) must no longer hit HdrBypass.
+        if (!identity && !record) {
+            for (const gs_color_space hdrSpace : {GS_CS_709_EXTENDED, GS_CS_709_SCRGB}) {
+                const auto hdrFrame=captureSource(nullptr,hdrSpace);
+                std::size_t hdrNonZero=0,hdrAlphaMismatch=0;
+                for (size_t i=0;i<hdrFrame.size();i+=4) {
+                    if (hdrFrame[i] || hdrFrame[i+1] || hdrFrame[i+2]) ++hdrNonZero;
+                    if (hdrFrame[i+3]!=original[i+3]) ++hdrAlphaMismatch;
+                }
+                require(hdrNonZero>0,"HDR render target output is black");
+                require(hdrAlphaMismatch==0,"HDR render target changed alpha");
+                auto* hdrProps=p_obs_source_properties(filter);
+                const std::string hdrStatus=infoText(hdrProps,"status");
+                p_obs_properties_destroy(hdrProps);
+                require(hdrStatus.find("HDR capability unavailable")==std::string::npos &&
+                        hdrStatus.find("passed through")==std::string::npos,
+                        "HDR render target hit legacy HdrBypass: "+hdrStatus);
+            }
+            // Return to SDR target so subsequent checks see baseline state.
+            captureSource(nullptr,GS_CS_SRGB_16F);
+        }
 
         // Page 4 & active diagnostics across pages without mutating saved JSON.
         struct DiagnosticCase { int page,debug,view; };

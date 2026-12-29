@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Auto-generated build-time FXC (/T cs_5_0 /O3 /WX) shader bytecode index for data/neural.hlsl.
+#pragma once
+#include <cstddef>
+#include <cstring>
+
+#define NEURAL_HAS_PRECOMPILED_SHADERS 1
+
+namespace neural {
+namespace precompiled_detail {
+using BYTE = unsigned char;
+#include "neural_shaders/cs_Proxy.h"
+#include "neural_shaders/cs_ProxyVertical.h"
+#include "neural_shaders/cs_ProxyHorizontal.h"
+#include "neural_shaders/cs_ModelTest.h"
+#include "neural_shaders/cs_Delta.h"
+#include "neural_shaders/cs_Dense.h"
+#include "neural_shaders/cs_DenseFloat.h"
+#include "neural_shaders/cs_FlowColor.h"
+#include "neural_shaders/cs_FlowLuma.h"
+#include "neural_shaders/cs_Zero.h"
+#include "neural_shaders/cs_Temporal.h"
+#include "neural_shaders/cs_Compose.h"
+#include "neural_shaders/cs_Reuse.h"
+#include "neural_shaders/cs_ClearChanged.h"
+#include "neural_shaders/cs_CompareInput.h"
+} // namespace precompiled_detail
+
+using precompiled_detail::kCs_Proxy;
+using precompiled_detail::kCs_ProxyVertical;
+using precompiled_detail::kCs_ProxyHorizontal;
+using precompiled_detail::kCs_ModelTest;
+using precompiled_detail::kCs_Delta;
+using precompiled_detail::kCs_Dense;
+using precompiled_detail::kCs_DenseFloat;
+using precompiled_detail::kCs_FlowColor;
+using precompiled_detail::kCs_FlowLuma;
+using precompiled_detail::kCs_Zero;
+using precompiled_detail::kCs_Temporal;
+using precompiled_detail::kCs_Compose;
+using precompiled_detail::kCs_Reuse;
+using precompiled_detail::kCs_ClearChanged;
+using precompiled_detail::kCs_CompareInput;
+
+inline bool precompiledShader(const char* entry, const unsigned char*& data, std::size_t& size) noexcept {
+    if (!entry) return false;
+#define NEURAL_MATCH_CS(Name) \
+    if (std::strcmp(entry, #Name) == 0) { \
+        data = precompiled_detail::kCs_##Name; \
+        size = sizeof(precompiled_detail::kCs_##Name); \
+        return true; \
+    }
+    NEURAL_MATCH_CS(Proxy)
+    NEURAL_MATCH_CS(ProxyVertical)
+    NEURAL_MATCH_CS(ProxyHorizontal)
+    NEURAL_MATCH_CS(ModelTest)
+    NEURAL_MATCH_CS(Delta)
+    NEURAL_MATCH_CS(Dense)
+    NEURAL_MATCH_CS(DenseFloat)
+    NEURAL_MATCH_CS(FlowColor)
+    NEURAL_MATCH_CS(FlowLuma)
+    NEURAL_MATCH_CS(Zero)
+    NEURAL_MATCH_CS(Temporal)
+    NEURAL_MATCH_CS(Compose)
+    NEURAL_MATCH_CS(Reuse)
+    NEURAL_MATCH_CS(ClearChanged)
+    NEURAL_MATCH_CS(CompareInput)
+#undef NEURAL_MATCH_CS
+    return false;
+}
+} // namespace neural

@@ -25,6 +25,9 @@ void releaseCanvas(obs_canvas_t*) { ++canvasReleases; }
 bool globalVideoInfo(obs_video_info* info) {
     ++globalRequests; info->fps_num=globalNumerator; info->fps_den=globalDenominator; return true;
 }
+float testSdrWhite=203.f,testHdrPeak=1400.f;
+float fakeSdrWhite() { return testSdrWhite; }
+float fakeHdrPeak() { return testHdrPeak; }
 void check(bool value,const char* message) { if (!value) throw std::runtime_error(message); }
 }
 int main() {
@@ -35,6 +38,8 @@ int main() {
         if (api.bind(resolve,error) || error!=capability) throw std::runtime_error("Required capability admitted: "+std::string(capability));
     }
     missing={"obs_get_version_string","obs_get_video_frame_time","obs_source_get_color_space","obs_get_video_info",
+             "obs_get_video_sdr_white_level","obs_get_video_hdr_nominal_peak_level",
+             "obs_get_base_effect","gs_effect_set_float","gs_effect_set_texture_srgb",
              "obs_source_get_canvas","obs_canvas_get_video_info","obs_canvas_release",
              "obs_property_visible","obs_property_description","obs_property_long_description","obs_property_text_info_type",
              "obs_property_int_set_suffix","obs_property_list_item_disable","obs_property_list_item_disabled",
@@ -61,5 +66,14 @@ int main() {
     check(videoApi.videoTargetFps(owner)==60,"Unavailable video configuration has no stable fallback");
     videoApi.obs_get_video_info=nullptr;
     check(videoApi.videoTargetFps(nullptr)==60,"Missing optional FPS APIs changed capability admission behavior");
+    check(videoApi.videoSdrWhiteLevel()==300.f && videoApi.videoHdrNominalPeakLevel()==1000.f,
+          "Missing optional HDR level APIs did not fall back to OBS defaults");
+    videoApi.obs_get_video_sdr_white_level=fakeSdrWhite;
+    videoApi.obs_get_video_hdr_nominal_peak_level=fakeHdrPeak;
+    check(videoApi.videoSdrWhiteLevel()==203.f && videoApi.videoHdrNominalPeakLevel()==1400.f,
+          "Optional HDR level APIs were not queried when available");
+    testSdrWhite=0.f; testHdrPeak=std::nanf("");
+    check(videoApi.videoSdrWhiteLevel()==300.f && videoApi.videoHdrNominalPeakLevel()==1000.f,
+          "Non-positive or NaN HDR levels did not fall back safely");
     std::cout << "Capability admission and numeric gate contracts passed\n";
 }
